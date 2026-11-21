@@ -491,3 +491,277 @@ fn test_regression_security_path_traversal_blocked() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Contrato de `component_type` (MOTION Core explícito + compatibilidade legada)
+// ---------------------------------------------------------------------------
+mod component_type_contract {
+    use super::*;
+    use toolsondesk_lib::engines::motion_director::{
+        ComponentSource, LEGACY_COMPONENT_IDS, MOTION_CORE_COMPONENT_IDS, resolve_component_type,
+    };
+
+    fn layer_plan(
+        name: &str,
+        layer_type: LayerType,
+        component_type: Option<&str>,
+        data: Option<serde_json::Value>,
+    ) -> LayerPlan {
+        LayerPlan {
+            id: "layer-1".to_string(),
+            layer_type,
+            name: name.to_string(),
+            content: "AnimatedGrid FeatureCard".to_string(), // conteúdo nunca deve inferir tipo
+            asset_id: None,
+            start_time: 0.0,
+            duration_sec: 2.0,
+            transform: TransformPlan {
+                x: 0.1,
+                y: 0.1,
+                width: 0.8,
+                height: 0.8,
+                rotation: 0.0,
+                scale: 1.0,
+                opacity: 1.0,
+                anchor_x: 0.5,
+                anchor_y: 0.5,
+            },
+            style: StylePlan {
+                color: "#F3F4F6".to_string(),
+                background_color: None,
+                font_size: None,
+                font_family: None,
+                font_weight: None,
+                text_align: None,
+                line_height: None,
+                letter_spacing: None,
+                border_radius: None,
+                border_width: None,
+                border_color: None,
+                shadow: None,
+                gradient: None,
+            },
+            animation: None,
+            z_index: 1,
+            component_type: component_type.map(str::to_string),
+            component_data: data,
+        }
+    }
+
+    #[test]
+    fn explicit_motion_core_id_is_used_as_is() {
+        for id in MOTION_CORE_COMPONENT_IDS {
+            let resolved =
+                resolve_component_type(&layer_plan("Title", LayerType::Text, Some(id), None));
+            assert_eq!(resolved.id.as_deref(), Some(id));
+            assert_eq!(resolved.source, ComponentSource::Explicit);
+            assert!(resolved.diagnostic.is_none());
+        }
+    }
+
+    #[test]
+    fn legacy_name_is_inferred_for_every_legacy_id() {
+        for id in LEGACY_COMPONENT_IDS {
+            let resolved = resolve_component_type(&layer_plan(
+                &format!("Programmatic {id}"),
+                LayerType::Text,
+                None,
+                None,
+            ));
+            assert_eq!(
+                resolved.id.as_deref(),
+                Some(id),
+                "legacy name {id} not inferred"
+            );
+            assert_eq!(resolved.source, ComponentSource::LegacyInferred);
+        }
+    }
+
+    #[test]
+    fn explicit_value_is_never_replaced_by_inference() {
+        // O nome sugere `animatedgrid`, mas o valor explícito vence.
+        let resolved = resolve_component_type(&layer_plan(
+            "AnimatedGrid",
+            LayerType::Text,
+            Some("animated-counter"),
+            None,
+        ));
+        assert_eq!(resolved.id.as_deref(), Some("animated-counter"));
+        assert_eq!(resolved.source, ComponentSource::Explicit);
+
+        // Explícito legado em caixa mista é normalizado, não reinferido.
+        let resolved = resolve_component_type(&layer_plan(
+            "FeatureCard",
+            LayerType::Text,
+            Some("AnimatedBar"),
+            None,
+        ));
+        assert_eq!(resolved.id.as_deref(), Some("animatedbar"));
+    }
+
+    #[test]
+    fn insufficient_information_stays_unresolved_without_guessing() {
+        for name in ["Title", "Feature Card", "Grid", "animatedgridish", ""] {
+            let resolved = resolve_component_type(&layer_plan(name, LayerType::Text, None, None));
+            assert_eq!(
+                resolved.id, None,
+                "name {name:?} must not infer a component"
+            );
+            assert_eq!(resolved.source, ComponentSource::Unresolved);
+        }
+        let blank =
+            resolve_component_type(&layer_plan("Title", LayerType::Text, Some("   "), None));
+        assert_eq!(blank.id, None);
+    }
+
+    #[test]
+    fn ambiguous_names_are_not_inferred_and_report_a_diagnostic() {
+        let resolved = resolve_component_type(&layer_plan(
+            "AnimatedGrid AnimatedArray",
+            LayerType::Text,
+            None,
+            None,
+        ));
+        assert_eq!(resolved.id, None);
+        assert!(
+            resolved
+                .diagnostic
+                .as_deref()
+                .is_some_and(|d| d.contains("ambíguo"))
+        );
+
+        // A mesma palavra repetida não é ambígua.
+        let repeated = resolve_component_type(&layer_plan(
+            "AnimatedGrid animatedgrid",
+            LayerType::Text,
+            None,
+            None,
+        ));
+        assert_eq!(repeated.id.as_deref(), Some("animatedgrid"));
+    }
+
+    #[test]
+    fn unknown_explicit_component_is_preserved_with_a_diagnostic() {
+        let resolved = resolve_component_type(&layer_plan(
+            "AnimatedGrid",
+            LayerType::Text,
+            Some("invented-widget"),
+            None,
+        ));
+        assert_eq!(resolved.id.as_deref(), Some("invented-widget"));
+        assert_eq!(resolved.source, ComponentSource::ExplicitUnknown);
+        assert!(resolved.diagnostic.is_some());
+    }
+
+    #[test]
+    fn legacy_layer_type_fallbacks_are_kept() {
+        let chart = resolve_component_type(&layer_plan("Sales", LayerType::Chart, None, None));
+        assert_eq!(chart.id.as_deref(), Some("animatedchart"));
+        let shot =
+            resolve_component_type(&layer_plan("Dashboard", LayerType::Screenshot, None, None));
+        assert_eq!(shot.id.as_deref(), Some("screenshotshowcase"));
+        // Explícito vence o fallback por tipo.
+        let explicit = resolve_component_type(&layer_plan(
+            "Sales",
+            LayerType::Chart,
+            Some("data-callout"),
+            None,
+        ));
+        assert_eq!(explicit.id.as_deref(), Some("data-callout"));
+    }
+
+    fn compose(layer: LayerPlan) -> MotionComposition {
+        let mut plan = MotionDirectorPlan {
+            project: MotionProjectPlan {
+                title: "Contract".to_string(),
+                concept: "component_type".to_string(),
+                style: "test".to_string(),
+                width: 1280,
+                height: 720,
+                fps: 30,
+                duration_sec: 2.0,
+                background_color: "#0B0F10".to_string(),
+                color_palette: vec![],
+                typography: TypographyPlan {
+                    primary_font: "Geist".to_string(),
+                    secondary_font: "Geist Mono".to_string(),
+                    heading_size: 48.0,
+                    body_size: 24.0,
+                    accent_color: "#15F5BA".to_string(),
+                },
+            },
+            scenes: vec![ScenePlan {
+                id: "scene-1".to_string(),
+                order: 1,
+                title: "Scene".to_string(),
+                duration_sec: 2.0,
+                start_time: 0.0,
+                description: "".to_string(),
+                visual_cue: "".to_string(),
+                camera_movement: None,
+                layers: vec![layer],
+                transition_in: None,
+                transition_out: None,
+            }],
+            audio: None,
+            metadata: toolsondesk_lib::engines::motion_director::PlanMetadata {
+                created_at: "".to_string(),
+                generator: "test".to_string(),
+                skills_used: vec![],
+                references_used: vec![],
+                version: "1.0".to_string(),
+            },
+        };
+        plan.project.duration_sec = 2.0;
+        MotionDirector::new().plan_to_composition(&plan)
+    }
+
+    #[test]
+    fn component_type_and_data_survive_planning_and_serialization() {
+        let data = serde_json::json!({ "label": "Big O", "from": 1, "value": 64 });
+        let comp = compose(layer_plan(
+            "Counter",
+            LayerType::Text,
+            Some("animated-counter"),
+            Some(data.clone()),
+        ));
+        let layer = &comp.scenes[0].layers[0];
+        assert_eq!(layer.component_type.as_deref(), Some("animated-counter"));
+        assert_eq!(layer.component_data.as_ref(), Some(&data));
+
+        // Ida e volta pelo JSON que o renderizador consome.
+        let json = serde_json::to_string(&comp).expect("serialize");
+        let back: MotionComposition = serde_json::from_str(&json).expect("deserialize");
+        let back_layer = &back.scenes[0].layers[0];
+        assert_eq!(
+            back_layer.component_type.as_deref(),
+            Some("animated-counter")
+        );
+        assert_eq!(back_layer.component_data.as_ref(), Some(&data));
+
+        // Projeto legado sem os campos novos continua desserializando.
+        let mut value: serde_json::Value = serde_json::from_str(&json).expect("value");
+        let layer_obj = value["scenes"][0]["layers"][0]
+            .as_object_mut()
+            .expect("layer object");
+        layer_obj.remove("component_type");
+        layer_obj.remove("component_data");
+        let legacy: MotionComposition = serde_json::from_value(value).expect("legacy deserialize");
+        assert_eq!(legacy.scenes[0].layers[0].component_type, None);
+        assert_eq!(legacy.scenes[0].layers[0].component_data, None);
+    }
+
+    #[test]
+    fn legacy_plan_json_without_component_fields_infers_from_name() {
+        let comp = compose(layer_plan(
+            "Programmatic ProgressCounter",
+            LayerType::Text,
+            None,
+            None,
+        ));
+        assert_eq!(
+            comp.scenes[0].layers[0].component_type.as_deref(),
+            Some("progresscounter")
+        );
+    }
+}

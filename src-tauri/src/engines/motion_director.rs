@@ -75,6 +75,153 @@ pub struct LayerPlan {
     pub component_data: Option<serde_json::Value>,
 }
 
+/// Component ids of the public `@technomanceer/motion-core` 1.1.1 catalog (kebab-case).
+/// Source of truth: `listMotionComponents()` of the managed runtime.
+pub const MOTION_CORE_COMPONENT_IDS: [&str; 8] = [
+    "animated-counter",
+    "animated-ranking",
+    "comparison-panel",
+    "timeline-sequence",
+    "progress-gauge",
+    "kinetic-text-reveal",
+    "image-reveal",
+    "data-callout",
+];
+
+/// Legacy canvas component ids (lowercase), still rendered by the canvas preview and the
+/// legacy WebRenderer. Used only to read old projects; never produced for new ones.
+pub const LEGACY_COMPONENT_IDS: [&str; 12] = [
+    "animatedgrid",
+    "animatedarray",
+    "animatedchart",
+    "progresscounter",
+    "animatedbar",
+    "diagramnode",
+    "animatedconnector",
+    "featurecard",
+    "screenshotshowcase",
+    "logoreveal",
+    "shapereveal",
+    "comparisonchart",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ComponentSource {
+    /// `component_type` was set on the plan and is a known id.
+    Explicit,
+    /// `component_type` was set but is not in any known catalog; kept untouched.
+    ExplicitUnknown,
+    /// No explicit value; a legacy id was inferred deterministically.
+    LegacyInferred,
+    /// No explicit value and nothing (or more than one thing) could be inferred.
+    Unresolved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedComponent {
+    pub id: Option<String>,
+    pub source: ComponentSource,
+    pub diagnostic: Option<String>,
+}
+
+/// Resolves the effective `component_type` of a layer.
+///
+/// Contract:
+/// 1. An explicit value is always kept: MOTION Core ids as written, legacy ids normalized to
+///    lowercase, unknown ids preserved verbatim (with a diagnostic) so the renderer can raise a
+///    structured error instead of the component being silently dropped.
+/// 2. An explicit value is never replaced by an inference.
+/// 3. Without an explicit value, legacy inference applies, in this order:
+///    - `LayerType::Chart` -> `animatedchart`, `LayerType::Screenshot` -> `screenshotshowcase`;
+///    - the layer *name* split on whitespace, `_`, `-` and `.`: a word equal (case-insensitive)
+///      to exactly one legacy id selects it. Zero matches stay unresolved; several different
+///      matches are ambiguous and stay unresolved with a diagnostic.
+///    Layer content is never used (too ambiguous).
+pub fn resolve_component_type(plan: &LayerPlan) -> ResolvedComponent {
+    if let Some(explicit) = plan
+        .component_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        if MOTION_CORE_COMPONENT_IDS.contains(&explicit) {
+            return ResolvedComponent {
+                id: Some(explicit.to_string()),
+                source: ComponentSource::Explicit,
+                diagnostic: None,
+            };
+        }
+        let lowered = explicit.to_lowercase();
+        if LEGACY_COMPONENT_IDS.contains(&lowered.as_str()) {
+            return ResolvedComponent {
+                id: Some(lowered),
+                source: ComponentSource::Explicit,
+                diagnostic: None,
+            };
+        }
+        return ResolvedComponent {
+            id: Some(explicit.to_string()),
+            source: ComponentSource::ExplicitUnknown,
+            diagnostic: Some(format!(
+                "component_type \"{}\" não existe nos catálogos MOTION Core 1.1.1 nem legado; valor preservado e o renderizador reportará o erro.",
+                explicit
+            )),
+        };
+    }
+
+    match plan.layer_type {
+        LayerType::Chart => {
+            return ResolvedComponent {
+                id: Some("animatedchart".into()),
+                source: ComponentSource::LegacyInferred,
+                diagnostic: None,
+            };
+        }
+        LayerType::Screenshot => {
+            return ResolvedComponent {
+                id: Some("screenshotshowcase".into()),
+                source: ComponentSource::LegacyInferred,
+                diagnostic: None,
+            };
+        }
+        _ => {}
+    }
+
+    let mut matches: Vec<&'static str> = Vec::new();
+    for word in plan
+        .name
+        .split(|c: char| c.is_whitespace() || matches!(c, '_' | '-' | '.'))
+        .filter(|word| !word.is_empty())
+    {
+        let word = word.to_lowercase();
+        if let Some(id) = LEGACY_COMPONENT_IDS.iter().find(|id| **id == word) {
+            if !matches.contains(id) {
+                matches.push(id);
+            }
+        }
+    }
+    match matches.as_slice() {
+        [single] => ResolvedComponent {
+            id: Some((*single).to_string()),
+            source: ComponentSource::LegacyInferred,
+            diagnostic: None,
+        },
+        [] => ResolvedComponent {
+            id: None,
+            source: ComponentSource::Unresolved,
+            diagnostic: None,
+        },
+        several => ResolvedComponent {
+            id: None,
+            source: ComponentSource::Unresolved,
+            diagnostic: Some(format!(
+                "nome ambíguo: corresponde a vários componentes legados ({}); nenhum tipo foi inferido.",
+                several.join(", ")
+            )),
+        },
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LayerType {
@@ -1487,7 +1634,11 @@ Generate a professional motion design plan now."#,
     }
 
     fn layer_plan_to_layer(&self, plan: &LayerPlan) -> MotionLayer {
-        let comp_type = plan.component_type.clone();
+        let resolved = resolve_component_type(plan);
+        if let Some(diagnostic) = &resolved.diagnostic {
+            eprintln!("[motion-director] camada {}: {}", plan.id, diagnostic);
+        }
+        let comp_type = resolved.id;
 
         let layer_type_str = match plan.layer_type {
             LayerType::Text => "text".to_string(),
