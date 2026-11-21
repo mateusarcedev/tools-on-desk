@@ -31,8 +31,8 @@ download exists only for Windows (gyan.dev); Linux/macOS need a system install.
    (`src-tauri/resources/motion-runtime/`). Exactly the 4 official `@technomanceer/*@1.1.1` packages and
    their 21 dependencies, every entry with a SHA-512 `integrity`, all from `registry.npmjs.org`. npm comes
    from the managed Node archive; the npm cache lives under the app cache directory.
-3. **Chromium**: `playwright-core install chromium` (the version pinned by the lockfile) run with the
-   managed Node into an app-owned directory. Integrity is whatever Playwright enforces (not pinned by us).
+3. **Chromium** (M12): downloaded by the app itself from the Chrome for Testing bucket, **SHA-256 pinned**,
+   installed in Playwright's layout (`chromium-1255/`). See `docs/MEDIA-DEPENDENCIES.md`.
 4. **Resolution order** (`DependencyManager::motion_node_binary`): managed Node first; a system Node
    only when no managed one exists (keeps runtimes created by earlier versions working; nothing forced).
 5. Child processes get the managed Node directory prepended to `PATH`, also when `PATH` is empty.
@@ -42,8 +42,8 @@ download exists only for Windows (gyan.dev); Linux/macOS need a system install.
 7. After the first preparation everything runs **offline**.
 
 First run (Setup Center → "Preparar Motion Studio"): progress bar with real bytes for the Node download
-(3-14%), then npm (15-55%), Chromium (55-78%), Skill/validation. Cancel is honored in every step.
-The card tells the user, before clicking, that ~300-400 MB are downloaded once with integrity checks
+(3-14%), then npm (15-55%), Chromium (18-70%), FFmpeg (70-88%), Skill/validation. Cancel is honored in every step.
+The card tells the user, before clicking, that ~500 MB (Node, packages, Chromium, FFmpeg) are downloaded once with integrity checks
 and that Node.js/npm are not needed. It says "Pronto para gerar vídeos." only when MOTION **and**
 FFmpeg/ffprobe are ready.
 
@@ -62,12 +62,11 @@ Center preparation and a short render, on a clean VM **without** Node.js install
 
 ## Remaining dependencies and risks
 
-* **FFmpeg/ffprobe on Linux and macOS**: no managed download yet (Windows only). Users there still
-  must install FFmpeg; the UI states it. Needs a pinned, hash-verified source per target.
-* **Chromium system libraries on Linux** (nss, etc.) may be missing on a minimal install; fixing needs
-  root (`playwright install-deps`), so it must be a documented prerequisite or a package dependency.
-* Chromium download integrity is delegated to Playwright. The Node hashes come from nodejs.org over
-  HTTPS; the GPG-signed `SHASUMS256.txt` was not verified.
+* **FFmpeg/ffprobe** are now managed on every OS/arch (M12, pinned + verified); see
+  `docs/MEDIA-DEPENDENCIES.md` for provenance, GPL implications and the compatibility matrix.
+* **Chromium system libraries on Linux** (nss, etc.) can only be installed by an administrator: the app
+  detects them (`ldd`), blocks readiness and shows distro-specific instructions.
+* The Node hashes come from nodejs.org over HTTPS; the GPG-signed `SHASUMS256.txt` was not verified.
 * `@technomanceer/motion-studio-skills` is licensed "SEE LICENSE IN LICENSES.md": review before
   distribution. We do not redistribute it, Node or Chromium (they are downloaded by the user's app).
 * Updating Node or the packages means changing the pins in `motion_node.rs` and the embedded lockfile.
