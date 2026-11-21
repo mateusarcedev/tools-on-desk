@@ -35,7 +35,7 @@ async fn test_single_real_asset() {
     };
 
     let director = MotionDirector::new();
-    let app_data_dir = Path::new("/home/mateusarcedev/.local/share/ToolsOnDesk");
+    let app_data_dir = &toolsondesk_lib::platform::PathManager::app_root_dir();
     std::fs::create_dir_all(app_data_dir).unwrap();
 
     let plan = director

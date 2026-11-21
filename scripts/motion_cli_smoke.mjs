@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -7,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { motionFrameContractSource } from './motion_frame_contract.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const runtimeRoot = path.resolve(process.env.MOTION_RUNTIME_DIR || '/tmp/toolsondesk-motion-smoke-runtime');
+const runtimeRoot = path.resolve(process.env.MOTION_RUNTIME_DIR || path.join(os.tmpdir(), 'toolsondesk-motion-smoke-runtime'));
 const cliPath = path.join(runtimeRoot, 'node_modules/@technomanceer/motion-cli/bin/motion.mjs');
 const corePath = path.join(runtimeRoot, 'node_modules/@technomanceer/motion-core/index.js');
 const outputDir = path.resolve(process.argv[2] || path.join(repoRoot, 'exports/mission_10_3/smoke/replay'));

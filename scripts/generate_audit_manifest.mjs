@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import os from 'os';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import { execSync } from 'child_process';
@@ -26,7 +27,7 @@ async function main() {
   console.log('>>> Gerando AUDIT_MANIFEST.json para Missão 10.3...');
 
   const baseDir = path.join(rootDir, 'exports', 'mission_10_3');
-  const persistentDir = path.join(process.env.HOME || '/home/mateusarcedev', '.local', 'share', 'ToolsOnDesk', 'exports', 'mission_10_3');
+  const persistentDir = path.join(os.homedir(), '.local', 'share', 'ToolsOnDesk', 'exports', 'mission_10_3');
 
   // Big O Deliverables
   const bigOMp4 = path.join(baseDir, 'big_o', 'big_o_educational_60s.mp4');

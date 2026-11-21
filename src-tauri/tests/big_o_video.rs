@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use toolsondesk_lib::domain::RenderMotionOptions;
@@ -227,8 +226,11 @@ async fn test_big_o_educational_video() {
     )
     .unwrap();
 
-    let persistent_dir =
-        Path::new("/home/mateusarcedev/.local/share/ToolsOnDesk/exports/mission_10_3/big_o");
+    let persistent_dir = toolsondesk_lib::platform::PathManager::app_root_dir()
+        .join("exports")
+        .join("mission_10_3")
+        .join("big_o");
+    let persistent_dir = persistent_dir.as_path();
     let _ = std::fs::create_dir_all(persistent_dir);
     let _ = std::fs::write(
         persistent_dir.join("big_o_plan.json"),

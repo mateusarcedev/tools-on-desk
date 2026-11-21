@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use toolsondesk_lib::domain::creative::{GradientPlan, GradientStopPlan, ShadowPlan};
@@ -16,7 +15,7 @@ async fn test_state_machine_educational_video() {
     let frames_dir = std::path::Path::new("/tmp/state_machine_frames");
     std::fs::create_dir_all(frames_dir).unwrap();
 
-    let app_data_dir = std::path::Path::new("/home/mateusarcedev/.local/share/ToolsOnDesk");
+    let app_data_dir = &toolsondesk_lib::platform::PathManager::app_root_dir();
     std::fs::create_dir_all(app_data_dir).unwrap();
 
     let director = MotionDirector::new();
@@ -39,7 +38,7 @@ async fn test_state_machine_educational_video() {
 
     println!("Generating plan for state machine educational video...");
     let director = MotionDirector::new();
-    let app_data_dir = std::path::Path::new("/home/mateusarcedev/.local/share/ToolsOnDesk");
+    let app_data_dir = &toolsondesk_lib::platform::PathManager::app_root_dir();
     std::fs::create_dir_all(app_data_dir).unwrap();
 
     let plan = director

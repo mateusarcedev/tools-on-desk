@@ -1,9 +1,8 @@
-use std::path::Path;
 use toolsondesk_lib::engines::motion_director::{MotionBriefing, MotionDirector};
 
 #[tokio::test]
 async fn test_motion_director_full_flow() {
-    let app_data_dir = Path::new("/home/mateusarcedev/.local/share/ToolsOnDesk");
+    let app_data_dir = &toolsondesk_lib::platform::PathManager::app_root_dir();
     std::fs::create_dir_all(app_data_dir).unwrap();
 
     let director = MotionDirector::new();

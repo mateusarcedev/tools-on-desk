@@ -5,7 +5,7 @@ use toolsondesk_lib::engines::{MotionBriefing, MotionDirector, MotionEngine};
 
 #[tokio::test]
 async fn test_motion_render_full_video() {
-    let app_data_dir = Path::new("/home/mateusarcedev/.local/share/ToolsOnDesk");
+    let app_data_dir = &toolsondesk_lib::platform::PathManager::app_root_dir();
     std::fs::create_dir_all(app_data_dir).unwrap();
 
     let director = MotionDirector::new();

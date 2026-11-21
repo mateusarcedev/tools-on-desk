@@ -198,9 +198,10 @@ async fn test_codex_promotional_video() -> Result<(), Box<dyn std::error::Error>
     );
 
     // Mirror artifacts to persistent directory ~/.local/share/ToolsOnDesk/exports/mission_10_3/promo
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_string());
-    let persistent_promo_dir =
-        PathBuf::from(home).join(".local/share/ToolsOnDesk/exports/mission_10_3/promo");
+    let persistent_promo_dir = toolsondesk_lib::platform::PathManager::app_root_dir()
+        .join("exports")
+        .join("mission_10_3")
+        .join("promo");
     std::fs::create_dir_all(&persistent_promo_dir)?;
     std::fs::create_dir_all(persistent_promo_dir.join("stills"))?;
 
