@@ -161,6 +161,34 @@ async function resolveApprovedAsset(layer, options, core, manifest) {
   return `data:${mime};base64,${bytes.toString('base64')}`;
 }
 
+// Ids from the pre-MOTION-Core canvas renderer. They are not in the Core catalog, but old projects
+// may still carry them on layers that have a native rendering (text, shape, image, chart...).
+const LEGACY_COMPONENT_IDS = new Set([
+  'animatedgrid', 'animatedarray', 'animatedchart', 'progresscounter', 'animatedbar', 'diagramnode',
+  'animatedconnector', 'featurecard', 'screenshotshowcase', 'logoreveal', 'shapereveal', 'comparisonchart',
+]);
+const NATIVE_LAYER_TYPES = new Set(['text', 'shape', 'badge', 'circle', 'gradient', 'image', 'screenshot', 'svg', 'chart', 'icon']);
+
+// Decides whether a layer goes through the MOTION Core component path.
+// - Core catalog id: yes. layer_type "component" or typewriter: yes (validated, errors are structured).
+// - Legacy id on a natively renderable layer: no; render natively and record a diagnostic.
+// - Any other component_type (unknown id): yes, so componentConfigFor raises UNSUPPORTED_COMPONENT.
+function usesCoreComponent(layer, core, manifest) {
+  if (layer.layer_type === 'component' || layer.animation?.effect === 'typewriter') return true;
+  const id = String(layer.component_type ?? '');
+  if (!id) return false;
+  if (core.listMotionComponents().some((descriptor) => descriptor.id === id)) return true;
+  if (LEGACY_COMPONENT_IDS.has(id.toLowerCase()) && NATIVE_LAYER_TYPES.has(layer.layer_type)) {
+    manifest.diagnostics.push({
+      layer_id: layer.id,
+      code: 'LEGACY_COMPONENT_RENDERED_NATIVELY',
+      message: `component_type legado "${id}" não existe no MOTION Core 1.1.1; o layer ${layer.id} foi renderizado como ${layer.layer_type}.`,
+    });
+    return false;
+  }
+  return true;
+}
+
 function componentConfigFor(layer, composition, core) {
   let component = String(layer.component_type ?? '');
   let componentData = layer.component_data;
@@ -251,7 +279,7 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
   const baseTransform = `translate(${cx} ${cy}) rotate(${layer.rotation}) scale(${scale}) translate(${-cx} ${-cy})`;
   let body = '';
 
-  if (layer.layer_type === 'component' || layer.component_type || layer.animation?.effect === 'typewriter') {
+  if (usesCoreComponent(layer, core, manifest)) {
     const config = componentConfigFor(layer, composition, core);
     let componentHtml;
     try {
@@ -348,7 +376,7 @@ export async function compositionToMotionHtml(input, options = {}) {
     title: composition.title,
     motion: { package: '@technomanceer/motion-core', version: '1.1.1', callback: 'Core object + Skill positional normalized' },
     dimensions: { width: composition.width, height: composition.height, fps: composition.fps, duration_sec: composition.duration },
-    layerIds: [], assets: [], components: [], icons: [], timeline: [],
+    layerIds: [], assets: [], components: [], icons: [], timeline: [], diagnostics: [],
   };
   const componentFrames = [];
   const defs = [];

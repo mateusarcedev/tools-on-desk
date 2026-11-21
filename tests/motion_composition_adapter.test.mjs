@@ -1,11 +1,21 @@
-import test from 'node:test';
+import nodeTest from 'node:test';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { compositionToMotionHtml } from '../scripts/motion_composition_adapter.mjs';
 
-const coreRoot = process.env.MOTION_RUNTIME_DIR || '/tmp/toolsondesk-motion-smoke-runtime';
+// The adapter needs the managed @technomanceer/motion-core 1.1.1 runtime laid out as
+// <MOTION_RUNTIME_DIR>/node_modules/@technomanceer/motion-core. See docs/motion-runtime-testing.md.
+// Without it these tests are skipped (with a reason); set MOTION_RUNTIME_REQUIRED=1 in CI to fail instead.
+const coreRoot = process.env.MOTION_RUNTIME_DIR;
+const coreAvailable = Boolean(coreRoot)
+  && existsSync(path.resolve(coreRoot, 'node_modules/@technomanceer/motion-core/package.json'));
+const skip = !coreAvailable && process.env.MOTION_RUNTIME_REQUIRED !== '1'
+  ? 'MOTION Core runtime not found (set MOTION_RUNTIME_DIR)'
+  : false;
+const test = (name, fn) => nodeTest(name, { skip }, fn);
 
 function composition(layers = []) {
   return {
@@ -103,6 +113,27 @@ test('rejects unknown layer and component types as structured adapter errors', a
   await assert.rejects(compositionToMotionHtml(composition([
     layer('component', { component_type: 'invented-widget', component_data: {} }),
   ]), { coreRoot }), (error) => error.code === 'UNSUPPORTED_COMPONENT' && /invented-widget/.test(error.message));
+});
+
+test('renders legacy component ids on native layers with a diagnostic and still rejects unknown ids', async () => {
+  const legacy = await compositionToMotionHtml(composition([
+    layer('text', { id: 'old-grid', content: 'Legacy title', component_type: 'animatedgrid' }),
+    layer('component', { id: 'new-counter', component_type: 'animated-counter', component_data: { label: 'ok', from: 0, value: 1 } }),
+  ]), { coreRoot });
+  assert.match(legacy.html, /data-motion-text-layer="old-grid"/);
+  assert.match(legacy.html, /data-motion-component="animated-counter"/);
+  assert.equal(legacy.manifest.diagnostics.length, 1);
+  assert.equal(legacy.manifest.diagnostics[0].code, 'LEGACY_COMPONENT_RENDERED_NATIVELY');
+  assert.equal(legacy.manifest.components.length, 1, 'only the Core component is registered');
+
+  await assert.rejects(compositionToMotionHtml(composition([
+    layer('text', { id: 'bad', component_type: 'invented-widget' }),
+  ]), { coreRoot }), (error) => error.code === 'UNSUPPORTED_COMPONENT' && /invented-widget/.test(error.message));
+
+  // A legacy id on a "component" layer has no native rendering: structured error.
+  await assert.rejects(compositionToMotionHtml(composition([
+    layer('component', { id: 'bad2', component_type: 'animatedgrid', component_data: {} }),
+  ]), { coreRoot }), (error) => error.code === 'UNSUPPORTED_COMPONENT');
 });
 
 test('sanitizes inline SVG through MOTION Core and rejects active or remote content', async () => {
