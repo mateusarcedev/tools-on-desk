@@ -1,0 +1,86 @@
+{
+  "schema_version": 1,
+  "briefing": "Demonstração curta da composição de dados via MOTION Core.",
+  "storyboard": [],
+  "scene_graph": {
+    "id": "motion-adapter-smoke",
+    "title": "MOTION Core · Scene Graph",
+    "width": 640,
+    "height": 360,
+    "fps": 30,
+    "duration_sec": 2,
+    "background_color": "#0B0F10",
+    "scenes": [
+      {
+        "id": "scene-main",
+        "title": "Data cards",
+        "start_time": 0,
+        "duration_sec": 2,
+        "layers": [
+          {
+            "id": "title",
+            "layer_type": "text",
+            "name": "Title",
+            "content": "MOTION CORE",
+            "start_time": 0,
+            "duration_sec": 2,
+            "x": 0.08,
+            "y": 0.08,
+            "width": 0.84,
+            "height": 0.18,
+            "opacity": 1,
+            "scale": 1,
+            "rotation": 0,
+            "color": "#15F5BA",
+            "font_size": 38,
+            "font_weight": "700",
+            "text_align": "center",
+            "animation": { "effect": "slide_up", "easing": "ease_out", "duration_sec": 0.6, "delay_sec": 0.1 },
+            "z_index": 2
+          },
+          {
+            "id": "counter",
+            "layer_type": "component",
+            "component_type": "animated-counter",
+            "component_data": { "label": "EVENTS", "from": 0, "value": 128, "suffix": "k" },
+            "name": "Events counter",
+            "content": "",
+            "start_time": 0.15,
+            "duration_sec": 1.7,
+            "x": 0.18,
+            "y": 0.36,
+            "width": 0.64,
+            "height": 0.38,
+            "opacity": 1,
+            "scale": 1,
+            "rotation": 0,
+            "color": "#15F5BA",
+            "background_color": "#141A1C",
+            "border_radius": 16,
+            "z_index": 1
+          },
+          {
+            "id": "chart",
+            "layer_type": "chart",
+            "component_data": { "values": [4, 7, 9, 6] },
+            "name": "Events per interval",
+            "content": "",
+            "start_time": 0,
+            "duration_sec": 2,
+            "x": 0.74,
+            "y": 0.4,
+            "width": 0.2,
+            "height": 0.4,
+            "opacity": 1,
+            "scale": 1,
+            "rotation": 0,
+            "color": "#15F5BA",
+            "z_index": 3
+          }
+        ]
+      }
+    ]
+  },
+  "assets": [],
+  "agent": { "id": "codex", "name": "Codex", "model": "local session", "skill": "explainer-motion" }
+}

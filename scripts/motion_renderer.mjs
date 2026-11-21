@@ -9,6 +9,7 @@ import fs from 'fs';
 import path from 'path';
 import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
+import { createHash } from 'crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -19,6 +20,7 @@ function parseArgs() {
     composition: null,
     output: null,
     framesDir: null,
+    assetRoots: [],
     fps: 30,
     quality: 'high',
     saveFrames: true,
@@ -32,6 +34,8 @@ function parseArgs() {
       options.output = args[++i];
     } else if (args[i] === '--frames-dir' && args[i + 1]) {
       options.framesDir = args[++i];
+    } else if (args[i] === '--asset-root' && args[i + 1]) {
+      options.assetRoots.push(args[++i]);
     } else if (args[i] === '--fps' && args[i + 1]) {
       options.fps = parseInt(args[++i], 10);
     } else if (args[i] === '--quality' && args[i + 1]) {
@@ -46,10 +50,84 @@ function parseArgs() {
   return options;
 }
 
-// Security: Validate file paths to avoid path traversal (ETAPA 4)
-function validateSafePath(p) {
-  if (!p) return null;
-  const resolved = path.resolve(p);
+function hasTraversalSegment(value) {
+  return value.split(/[\\/]+/).some((segment) => segment === '..');
+}
+
+function resolveWithinDirectory(candidate, directory, label) {
+  if (!candidate || hasTraversalSegment(candidate)) {
+    throw new Error(`${label} contains an invalid path segment`);
+  }
+  const resolved = path.resolve(candidate);
+  const base = path.resolve(directory);
+  const relative = path.relative(base, resolved);
+  if (relative === '' || relative.startsWith('..') || path.isAbsolute(relative)) {
+    if (relative === '') return resolved;
+    throw new Error(`${label} must stay inside the render output directory`);
+  }
+  return resolved;
+}
+
+function validateComposition(composition, requestedFps) {
+  if (!composition || typeof composition !== 'object' || Array.isArray(composition)) {
+    throw new Error('Composition must be a JSON object');
+  }
+
+  const width = Number(composition.width);
+  const height = Number(composition.height);
+  const fps = Number(requestedFps || composition.fps);
+  const durationSec = Number(composition.duration_sec);
+  if (!Number.isInteger(width) || width < 320 || width > 3840) {
+    throw new Error('Composition width must be an integer between 320 and 3840 pixels');
+  }
+  if (!Number.isInteger(height) || height < 240 || height > 2160) {
+    throw new Error('Composition height must be an integer between 240 and 2160 pixels');
+  }
+  if (!Number.isInteger(fps) || fps < 15 || fps > 60 || fps !== Number(composition.fps)) {
+    throw new Error('Composition FPS must be an integer between 15 and 60 and match the export FPS');
+  }
+  if (!Number.isFinite(durationSec) || durationSec < 0.5 || durationSec > 180) {
+    throw new Error('Composition duration must be between 0.5 and 180 seconds');
+  }
+  const totalFrames = Math.round(durationSec * fps);
+  if (totalFrames < 1 || totalFrames > 10_800 || Math.abs(durationSec - totalFrames / fps) > 0.5 / fps) {
+    throw new Error('Composition duration does not fit the configured frame rate or frame limit');
+  }
+  if (width * height * totalFrames > 5_000_000_000) {
+    throw new Error('Composition exceeds the render pixel budget; reduce resolution or duration');
+  }
+  if (!/^#[\da-f]{6}(?:[\da-f]{2})?$/i.test(composition.background_color || '')) {
+    throw new Error('Composition background_color must be a hex color');
+  }
+  if (!Array.isArray(composition.scenes) || composition.scenes.length === 0 || composition.scenes.length > 100) {
+    throw new Error('Composition must contain between 1 and 100 scenes');
+  }
+  let totalLayers = 0;
+  for (const scene of composition.scenes) {
+    if (!Array.isArray(scene.layers)) throw new Error(`Scene ${scene.id || '(unnamed)'} has no valid layer list`);
+    totalLayers += scene.layers.length;
+    if (totalLayers > 500) throw new Error('Composition exceeds the 500-layer render limit');
+  }
+
+  return { width, height, fps, durationSec, totalFrames };
+}
+
+function resolveAuthorizedAsset(rawPath, allowedRoots) {
+  if (typeof rawPath !== 'string' || !rawPath || hasTraversalSegment(rawPath)) {
+    throw new Error('Asset path is empty or contains a traversal segment');
+  }
+  if (rawPath.startsWith('data:')) return null;
+
+  const resolved = fs.realpathSync(path.resolve(rawPath));
+  const isAllowed = allowedRoots.some((root) => {
+    const relative = path.relative(root, resolved);
+    return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative));
+  });
+  if (!isAllowed) throw new Error('Asset is outside the authorized ToolsOnDesk asset directories');
+  const stat = fs.statSync(resolved);
+  if (!stat.isFile() || stat.size > 25 * 1024 * 1024) {
+    throw new Error('Asset must be a file smaller than 25 MB');
+  }
   return resolved;
 }
 
@@ -87,20 +165,18 @@ async function main() {
     }
   }
 
-  // Enforce resource & security limits (ETAPA 4)
-  const width = Math.min(3840, Math.max(320, composition.width || 1080));
-  const height = Math.min(2160, Math.max(240, composition.height || 1080));
-  const fps = Math.min(60, Math.max(15, options.fps || composition.fps || 30));
-  const durationSec = Math.min(180, Math.max(0.5, composition.duration_sec || 5.0));
-  const totalFrames = Math.ceil(durationSec * fps);
-
-  const outputPath = validateSafePath(options.output);
+  const { width, height, fps, durationSec, totalFrames } = validateComposition(composition, options.fps || composition.fps);
+  const outputPath = path.resolve(options.output);
   const outputDir = path.dirname(outputPath);
+  const framesDir = resolveWithinDirectory(options.framesDir || path.join(outputDir, 'frames'), outputDir, 'Frame directory');
+  const compositionFile = fs.existsSync(options.composition) ? path.resolve(options.composition) : null;
+  if (compositionFile && path.dirname(compositionFile) !== outputDir) {
+    throw new Error('Composition source must be inside the render output directory');
+  }
+  if (path.extname(outputPath).toLowerCase() !== '.mp4') {
+    throw new Error('WebRenderer output must use the .mp4 extension');
+  }
   fs.mkdirSync(outputDir, { recursive: true });
-
-  const framesDir = options.framesDir
-    ? validateSafePath(options.framesDir)
-    : path.join(outputDir, 'frames');
 
   if (options.saveFrames) {
     fs.mkdirSync(framesDir, { recursive: true });
@@ -135,28 +211,42 @@ async function main() {
     geistMonoBase64 = fs.readFileSync(geistMonoPath).toString('base64');
   }
 
-  // Gather and convert all local asset images to Data URIs (ETAPA 4 & ETAPA 6)
+  // Only application-managed assets and explicit data:image URIs enter the browser.
+  const allowedAssetRoots = options.assetRoots
+    .map((root) => {
+      try {
+        return fs.realpathSync(path.resolve(root));
+      } catch {
+        return null;
+      }
+    })
+    .filter(Boolean);
   const imageMap = {};
+  let registeredAssetBytes = 0;
   function registerImage(rawPath) {
-    if (!rawPath || typeof rawPath !== 'string') return;
+    if (!rawPath || typeof rawPath !== 'string') {
+      throw new Error('An image layer must reference an authorized asset');
+    }
     if (rawPath.startsWith('data:')) {
+      if (!/^data:image\/(?:png|jpeg|webp|svg\+xml);base64,/i.test(rawPath) || rawPath.length > 35 * 1024 * 1024) {
+        throw new Error('Embedded image must use an allowed image MIME type and stay below 25 MB');
+      }
       imageMap[rawPath] = rawPath;
       return;
     }
-    let resolved = path.isAbsolute(rawPath) ? rawPath : path.resolve(process.cwd(), rawPath);
-    if (!fs.existsSync(resolved)) {
-      const rootResolved = path.resolve(__dirname, '..', rawPath);
-      if (fs.existsSync(rootResolved)) {
-        resolved = rootResolved;
-      }
+    const resolved = resolveAuthorizedAsset(rawPath, allowedAssetRoots);
+    const mime = getSafeMimeType(resolved);
+    if (!['image/png', 'image/jpeg', 'image/svg+xml', 'image/webp'].includes(mime)) {
+      throw new Error('Image asset must be PNG, JPEG, SVG, or WebP');
     }
-    if (fs.existsSync(resolved) && fs.statSync(resolved).isFile()) {
-      const mime = getSafeMimeType(resolved);
-      const buf = fs.readFileSync(resolved);
-      const uri = `data:${mime};base64,${buf.toString('base64')}`;
-      imageMap[rawPath] = uri;
-      imageMap[resolved] = uri;
+    const buf = fs.readFileSync(resolved);
+    registeredAssetBytes += buf.length;
+    if (registeredAssetBytes > 250 * 1024 * 1024) {
+      throw new Error('Composition exceeds the 250 MB total image asset limit');
     }
+    const uri = `data:${mime};base64,${buf.toString('base64')}`;
+    imageMap[rawPath] = uri;
+    imageMap[resolved] = uri;
   }
 
   for (const scene of composition.scenes || []) {
@@ -175,78 +265,81 @@ async function main() {
     }
   }
 
-  // Setup Chromium browser
-  const browser = await chromium.launch({
-    headless: true,
-    args: [
-      '--no-sandbox',
-      '--disable-setuid-sandbox',
-      '--disable-dev-shm-usage',
-      '--disable-gpu',
-      '--disable-extensions',
-      '--disable-background-networking',
-      '--disable-default-apps',
-      '--disable-sync',
-    ],
-  });
+  if (composition.audio_track?.file_path) {
+    const audioPath = resolveAuthorizedAsset(composition.audio_track.file_path, allowedAssetRoots);
+    const audioExtension = path.extname(audioPath).toLowerCase();
+    if (!['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.flac'].includes(audioExtension)) {
+      throw new Error('Audio track must use a supported audio file inside a ToolsOnDesk asset directory');
+    }
+    composition.audio_track.file_path = audioPath;
+  }
 
+  let browser = null;
   let ffmpegProc = null;
+  let ffmpegFailure = null;
+  let renderComplete = false;
   const cleanup = async () => {
-    try {
-      if (ffmpegProc && !ffmpegProc.killed) {
-        ffmpegProc.kill('SIGKILL');
-      }
-      await browser.close();
-    } catch {}
+    if (ffmpegProc && ffmpegProc.exitCode === null && ffmpegProc.signalCode === null) {
+      ffmpegProc.kill('SIGKILL');
+    }
+    if (browser) {
+      await browser.close().catch(() => {});
+      browser = null;
+    }
   };
+  const onSigint = () => void cleanup().finally(() => process.exit(130));
+  const onSigterm = () => void cleanup().finally(() => process.exit(143));
+  process.once('SIGINT', onSigint);
+  process.once('SIGTERM', onSigterm);
 
-  process.on('SIGINT', async () => {
-    await cleanup();
-    process.exit(130);
-  });
-  process.on('SIGTERM', async () => {
-    await cleanup();
-    process.exit(143);
-  });
+  try {
+    browser = await chromium.launch({
+      headless: true,
+      chromiumSandbox: true,
+      args: [
+        '--disable-dev-shm-usage',
+        '--disable-extensions',
+        '--disable-background-networking',
+        '--disable-default-apps',
+        '--disable-sync',
+      ],
+    });
 
-  const page = await browser.newPage({
-    viewport: { width, height },
-  });
+    const page = await browser.newPage({
+      viewport: { width, height },
+      deviceScaleFactor: 1,
+      serviceWorkers: 'block',
+    });
 
-  // Block external network requests for isolation (ETAPA 4 Security)
-  await page.route('**', (route) => {
-    const url = route.request().url();
-    if (url.startsWith('data:') || url.startsWith('file:')) {
-      route.continue();
-    } else {
-      route.abort();
-    }
-  });
+    await page.route('**', (route) => {
+      if (route.request().url().startsWith('data:')) route.continue();
+      else route.abort();
+    });
 
-  // Prepare HTML page with offline embedded fonts
-  const fontStyles = `
-    @font-face {
-      font-family: 'Geist';
-      src: url('data:font/woff2;base64,${geistBase64}') format('woff2');
-      font-weight: 100 900;
-      font-style: normal;
-    }
-    @font-face {
-      font-family: 'Geist Mono';
-      src: url('data:font/woff2;base64,${geistMonoBase64}') format('woff2');
-      font-weight: 100 900;
-      font-style: normal;
-    }
-  `;
+    const fontStyles = `
+      @font-face {
+        font-family: 'Geist';
+        src: url('data:font/woff2;base64,${geistBase64}') format('woff2');
+        font-weight: 100 900;
+        font-style: normal;
+      }
+      @font-face {
+        font-family: 'Geist Mono';
+        src: url('data:font/woff2;base64,${geistMonoBase64}') format('woff2');
+        font-weight: 100 900;
+        font-style: normal;
+      }
+    `;
 
-  const htmlContent = `<!DOCTYPE html>
+    const htmlContent = `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; media-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'">
   <style>
     ${fontStyles}
     * { margin: 0; padding: 0; box-sizing: border-box; }
-    body { background: ${composition.background_color || '#0B0F10'}; overflow: hidden; width: ${width}px; height: ${height}px; font-family: 'Geist', sans-serif; }
+    body { background: ${composition.background_color}; overflow: hidden; width: ${width}px; height: ${height}px; font-family: 'Geist', sans-serif; }
     #canvas { display: block; width: ${width}px; height: ${height}px; }
   </style>
 </head>
@@ -254,136 +347,143 @@ async function main() {
   <canvas id="canvas" width="${width}" height="${height}"></canvas>
   <script>${bundleCode}</script>
   <script>
-    window.COMPOSITION = ${JSON.stringify(composition)};
+    window.COMPOSITION = null;
     window.CANVAS = document.getElementById('canvas');
     window.CTX = window.CANVAS.getContext('2d', { willReadFrequently: true });
-
     window.initEnvironment = async function(images) {
-      if (document.fonts && document.fonts.ready) {
-        await document.fonts.ready;
-      }
+      if (document.fonts && document.fonts.ready) await document.fonts.ready;
       if (window.ToolsOnDeskMotion && window.ToolsOnDeskMotion.preloadImage) {
         for (const [origPath, dataUri] of Object.entries(images)) {
           await window.ToolsOnDeskMotion.preloadImage(origPath, dataUri);
         }
       }
     };
-
     window.renderFrame = function(timeSec) {
-      if (window.ToolsOnDeskMotion && window.ToolsOnDeskMotion.renderMotionCanvasFrame) {
-        window.ToolsOnDeskMotion.renderMotionCanvasFrame(window.CTX, window.COMPOSITION, timeSec, ${width}, ${height});
+      if (!window.COMPOSITION || !window.CTX) throw new Error('Renderer composition or Canvas is unavailable');
+      if (!window.ToolsOnDeskMotion || !window.ToolsOnDeskMotion.renderMotionCanvasFrame) {
+        throw new Error('Motion Canvas bundle did not register renderMotionCanvasFrame');
       }
-      return window.CANVAS.toDataURL('image/png');
+      window.ToolsOnDeskMotion.renderMotionCanvasFrame(window.CTX, window.COMPOSITION, timeSec, ${width}, ${height});
     };
   </script>
 </body>
 </html>`;
 
-  await page.setContent(htmlContent, { waitUntil: 'load' });
+    await page.setContent(htmlContent, { waitUntil: 'load' });
+    await page.evaluate((value) => {
+      window.COMPOSITION = value;
+    }, composition);
+    await page.evaluate(async (images) => window.initEnvironment(images), imageMap);
 
-  // Preload fonts and images inside Chromium
-  await page.evaluate(async (images) => {
-    await window.initEnvironment(images);
-  }, imageMap);
-
-  // Prepare FFmpeg process
-  const crf = options.quality === 'ultra' ? '16' : options.quality === 'standard' ? '23' : '20';
-  const ffmpegArgs = [
-    '-y',
-    '-f', 'image2pipe',
-    '-vcodec', 'png',
-    '-framerate', String(fps),
-    '-i', '-',
-  ];
-
-  // Optional audio
-  let hasAudio = false;
-  if (composition.audio_track && composition.audio_track.file_path) {
-    const audioPath = composition.audio_track.file_path;
-    if (fs.existsSync(audioPath)) {
-      ffmpegArgs.push('-i', audioPath);
-      hasAudio = true;
+    const crf = options.quality === 'ultra' ? '16' : options.quality === 'standard' ? '23' : '20';
+    const ffmpegArgs = [
+      '-y',
+      '-f', 'image2pipe',
+      '-vcodec', 'png',
+      '-framerate', String(fps),
+      '-i', '-',
+    ];
+    if (composition.audio_track?.file_path) {
+      ffmpegArgs.push('-i', composition.audio_track.file_path, '-c:a', 'aac', '-b:a', '192k', '-shortest');
     }
-  }
+    ffmpegArgs.push(
+      '-frames:v', String(totalFrames),
+      '-c:v', 'libx264',
+      '-pix_fmt', 'yuv420p',
+      '-preset', 'fast',
+      '-crf', crf,
+      '-fps_mode', 'cfr',
+      outputPath,
+    );
 
-  if (hasAudio) {
-    ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k', '-shortest');
-  }
-
-  ffmpegArgs.push(
-    '-c:v', 'libx264',
-    '-pix_fmt', 'yuv420p',
-    '-preset', 'fast',
-    '-crf', crf,
-    '-t', String(durationSec.toFixed(2)),
-    outputPath
-  );
-
-  ffmpegProc = spawn(options.ffmpeg, ffmpegArgs, {
-    stdio: ['pipe', 'inherit', 'inherit'],
-  });
-
-  ffmpegProc.on('error', (err) => {
-    console.error('FFmpeg process error:', err);
-  });
-
-  const startTime = Date.now();
-
-  // Deterministic frame loop
-  for (let frame = 0; frame < totalFrames; frame++) {
-    const timeSec = frame / fps;
-
-    // Render frame on canvas and get base64 PNG data
-    const dataUrl = await page.evaluate((t) => window.renderFrame(t), timeSec);
-    const base64Data = dataUrl.replace(/^data:image\/png;base64,/, '');
-    const buffer = Buffer.from(base64Data, 'base64');
-
-    // Save frame to disk if requested
-    if (options.saveFrames) {
-      const frameFilename = `frame_${String(frame).padStart(6, '0')}.png`;
-      fs.writeFileSync(path.join(framesDir, frameFilename), buffer);
-    }
-
-    // Pipe to FFmpeg
-    ffmpegProc.stdin.write(buffer);
-
-    // Progress report
-    if (frame % 15 === 0 || frame === totalFrames - 1) {
-      const progress = (frame + 1) / totalFrames;
-      const jsonStatus = JSON.stringify({
-        status: 'rendering',
-        frame: frame + 1,
-        totalFrames,
-        progress: parseFloat(progress.toFixed(3)),
+    ffmpegProc = spawn(options.ffmpeg, ffmpegArgs, { stdio: ['pipe', 'inherit', 'inherit'] });
+    const ffmpegDone = new Promise((resolve, reject) => {
+      ffmpegProc.once('error', (error) => {
+        ffmpegFailure = error;
+        reject(new Error(`FFmpeg could not start: ${error.message}`));
       });
-      console.log(`PROGRESS:${jsonStatus}`);
-    }
-  }
-
-  ffmpegProc.stdin.end();
-
-  // Wait for FFmpeg to finish encoding
-  await new Promise((resolve, reject) => {
-    ffmpegProc.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`FFmpeg exited with code ${code}`));
+      ffmpegProc.once('close', (code, signal) => {
+        if (code === 0) resolve();
+        else reject(new Error(`FFmpeg exited before completing the frame stream (code=${code}, signal=${signal || 'none'})`));
+      });
     });
-  });
+    ffmpegDone.catch(() => {});
 
-  await browser.close();
+    const startTime = Date.now();
+    const frameHashes = {};
+    for (let frame = 0; frame < totalFrames; frame++) {
+      if (ffmpegFailure) throw ffmpegFailure;
+      const timeSec = frame / fps;
+      await page.evaluate((time) => window.renderFrame(time), timeSec);
+      const buffer = await page.locator('#canvas').screenshot({ type: 'png' });
+      if (!Buffer.isBuffer(buffer) || buffer.length < 8 || !buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) {
+        throw new Error(`Browser returned an invalid PNG for frame ${frame}`);
+      }
 
-  const elapsedMs = Date.now() - startTime;
-  console.log(`PROGRESS:${JSON.stringify({
-    status: 'complete',
-    outputPath,
-    totalFrames,
-    fps,
-    durationSec,
-    elapsedMs,
-  })}`);
+      const frameFilename = `frame_${String(frame).padStart(6, '0')}.png`;
+      fs.writeFileSync(path.join(framesDir, frameFilename), buffer, { flag: 'wx' });
+      if ([0, Math.floor(totalFrames / 2), totalFrames - 1].includes(frame)) {
+        frameHashes[frame] = createHash('sha256').update(buffer).digest('hex');
+      }
+
+      await new Promise((resolve, reject) => {
+        const writable = ffmpegProc.stdin;
+        const onError = (error) => reject(new Error(`FFmpeg stopped accepting frame ${frame}: ${error.message}`));
+        writable.once('error', onError);
+        if (writable.write(buffer)) {
+          writable.off('error', onError);
+          resolve();
+        } else {
+          writable.once('drain', () => {
+            writable.off('error', onError);
+            resolve();
+          });
+        }
+      });
+
+      if (frame % 15 === 0 || frame === totalFrames - 1) {
+        console.log(`PROGRESS:${JSON.stringify({ status: 'rendering', frame: frame + 1, totalFrames, progress: Number(((frame + 1) / totalFrames).toFixed(3)) })}`);
+      }
+    }
+
+    const capturedFrames = fs.readdirSync(framesDir).filter((name) => /^frame_\d{6}\.png$/.test(name));
+    if (capturedFrames.length !== totalFrames) {
+      throw new Error(`Browser frame capture is incomplete: expected ${totalFrames}, received ${capturedFrames.length}`);
+    }
+
+    ffmpegProc.stdin.end();
+    await ffmpegDone;
+    const outputStat = fs.statSync(outputPath);
+    if (!outputStat.isFile() || outputStat.size < 1) throw new Error('FFmpeg produced an empty MP4');
+
+    const compositionBytes = Buffer.from(JSON.stringify(composition));
+    const outputHash = createHash('sha256').update(fs.readFileSync(outputPath)).digest('hex');
+    const manifest = {
+      renderer: 'ToolsOnDesk WebRenderer / Playwright Chromium Canvas capture',
+      browserVersion: await browser.version(),
+      width,
+      height,
+      fps,
+      durationSec: totalFrames / fps,
+      frameCount: totalFrames,
+      sourceSha256: createHash('sha256').update(compositionBytes).digest('hex'),
+      mp4Sha256: outputHash,
+      representativeFrameSha256: frameHashes,
+      generatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(path.join(framesDir, 'render_manifest.json'), JSON.stringify(manifest, null, 2), { flag: 'wx' });
+    renderComplete = true;
+    console.log(`PROGRESS:${JSON.stringify({ status: 'complete', frameCount: totalFrames, fps, durationSec: totalFrames / fps, elapsedMs: Date.now() - startTime })}`);
+  } finally {
+    process.off('SIGINT', onSigint);
+    process.off('SIGTERM', onSigterm);
+    await cleanup();
+    if (!renderComplete && fs.existsSync(outputPath)) fs.rmSync(outputPath, { force: true });
+  }
 }
 
-main().catch(async (err) => {
-  console.error('Render error:', err);
+main().catch((err) => {
+  const message = err instanceof Error ? err.message : String(err);
+  console.error(`Render error: ${message.replace(/(?:sk-[A-Za-z0-9_-]{20,}|nvapi-[A-Za-z0-9_-]{20,})/gi, '[REDACTED_CREDENTIAL]')}`);
   process.exit(1);
 });
