@@ -31,3 +31,8 @@ release-standalone/
 *.sw?
 .vercel
 .env*
+
+# Render intermediates (regenerable). Final MP4/JSON/stills and homologation evidence stay tracked.
+# Does not untrack files already committed.
+exports/**/frames_*/
+src-tauri/exports/**/frames_*/
