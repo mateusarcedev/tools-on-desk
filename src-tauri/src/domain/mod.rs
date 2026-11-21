@@ -14,14 +14,14 @@ pub mod video;
 
 pub use audio::{AudioConvertOptions, AudioTrimOptions};
 pub use creative::{
-    CreativeBriefing, SceneGeneratorInput,
-    CreateProjectPayload, CreativeAsset, CreativeGenerationHistoryEntry, CreativeProject,
-    CreativeSkill, CreativeTemplate, CropArea, GenerationMetadata, ImageEditOptions,
-    ImageEditResult, ImageModelCapabilities, MotionAnimation, MotionAudioTrack, MotionComposition,
-    MotionLayer, MotionScene, NvidiaImageGenOptions, NvidiaImageGenResult, NvidiaKeyStatus,
-    NvidiaModelInfo, NvidiaVideoGenOptions, NvidiaVideoGenResult, OpenCodeStatus,
+    CreateProjectPayload, CreativeAsset, CreativeBriefing, CreativeGenerationHistoryEntry,
+    CreativeProject, CreativeSkill, CreativeTemplate, CropArea, GenerationMetadata,
+    ImageEditOptions, ImageEditResult, ImageModelCapabilities, MotionAgentSource, MotionAnimation,
+    MotionAudioTrack, MotionComposition, MotionLayer, MotionProjectSource, MotionScene,
+    MotionSourceAsset, MotionStoryboardScene, NvidiaImageGenOptions, NvidiaImageGenResult,
+    NvidiaKeyStatus, NvidiaModelInfo, NvidiaVideoGenOptions, NvidiaVideoGenResult, OpenCodeStatus,
     ProcessedReference, ReferenceCompatibility, ReferenceFileType, ReferencePurpose,
-    RenderCompositeVideoOptions, RenderMotionOptions, TemplateParameter,
+    RenderCompositeVideoOptions, RenderMotionOptions, SceneGeneratorInput, TemplateParameter,
 };
 pub use dependency::{
     DependencyInfo, DependencyInstallProgress, DependencyOrigin, DependencyStatus, FirstRunStatus,
@@ -32,7 +32,9 @@ pub use document::{
     PdfOrganizeOptions, PdfPageAction, PdfPageInfo, PdfSplitOptions, PdfToDocxOptions,
     WordToPdfOptions,
 };
-pub use download::{DownloadFormatOption, DownloadOptions, MediaDownloadInfo, PlaylistItemInfo, YtDlpStatus};
+pub use download::{
+    DownloadFormatOption, DownloadOptions, MediaDownloadInfo, PlaylistItemInfo, YtDlpStatus,
+};
 pub use error_log::{CreateErrorLogPayload, ErrorLogEntry, ErrorLogFilter, ErrorLogStats};
 pub use history::HistoryEntry;
 pub use image::{ImageConvertOptions, ImagesToPdfOptions};

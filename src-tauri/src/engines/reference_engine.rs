@@ -116,12 +116,8 @@ impl ReferenceEngine {
             }
         }
 
-        let compatibility = Self::evaluate_compatibility(
-            &file_type,
-            agent_id,
-            model_id,
-            &extraction_status,
-        );
+        let compatibility =
+            Self::evaluate_compatibility(&file_type, agent_id, model_id, &extraction_status);
 
         Ok(ProcessedReference {
             id: Uuid::new_v4().to_string(),
@@ -230,11 +226,7 @@ impl ReferenceEngine {
 
                 if total_chars < 15 {
                     // PDF digitalizado sem camada de texto (imagem pura).
-                    (
-                        None,
-                        page_count,
-                        "scanned_pdf_ocr_unavailable".into(),
-                    )
+                    (None, page_count, "scanned_pdf_ocr_unavailable".into())
                 } else {
                     let combined = extracted_pages.join("\n\n");
                     (Some(combined), page_count, "ready".into())
@@ -257,7 +249,12 @@ impl ReferenceEngine {
 
         let mut xml_file = match archive.by_name("word/document.xml") {
             Ok(f) => f,
-            Err(_) => return (None, "Estrutura word/document.xml não encontrada no DOCX".into()),
+            Err(_) => {
+                return (
+                    None,
+                    "Estrutura word/document.xml não encontrada no DOCX".into(),
+                );
+            }
         };
 
         let mut xml_content = String::new();
@@ -308,7 +305,10 @@ impl ReferenceEngine {
                 } else {
                     // Limitar a 30.000 caracteres para prompt de contexto equilibrado
                     let truncated = if text.len() > 30_000 {
-                        format!("{}\n\n[... texto truncado aos 30.000 caracteres ...]", &text[..30_000])
+                        format!(
+                            "{}\n\n[... texto truncado aos 30.000 caracteres ...]",
+                            &text[..30_000]
+                        )
                     } else {
                         text
                     };
@@ -324,7 +324,10 @@ impl ReferenceEngine {
             Ok(bytes) => {
                 let text = String::from_utf8_lossy(&bytes).trim().to_string();
                 let summary = if text.len() > 15_000 {
-                    format!("{}\n\n[... dados truncados aos 15.000 caracteres ...]", &text[..15_000])
+                    format!(
+                        "{}\n\n[... dados truncados aos 15.000 caracteres ...]",
+                        &text[..15_000]
+                    )
                 } else {
                     text
                 };
@@ -339,11 +342,15 @@ impl ReferenceEngine {
             Ok(content) => {
                 let lower = content.to_lowercase();
                 // Verificação de segurança: não permitir scripts inline em SVG
-                if lower.contains("<script") || lower.contains("javascript:") || lower.contains("<!entity") {
+                if lower.contains("<script")
+                    || lower.contains("javascript:")
+                    || lower.contains("<!entity")
+                {
                     return (
                         None,
                         None,
-                        "SVG rejeitado: contém elementos de script ou entidades externas inseguras".into(),
+                        "SVG rejeitado: contém elementos de script ou entidades externas inseguras"
+                            .into(),
                     );
                 }
 

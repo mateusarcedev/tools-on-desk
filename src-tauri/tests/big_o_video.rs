@@ -1,14 +1,29 @@
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use toolsondesk_lib::domain::RenderMotionOptions;
 use toolsondesk_lib::engines::motion_director::{
     AnimationPlan, AnimationTrack, Keyframe, LayerPlan, LayerType, MotionDirectorPlan,
     MotionProjectPlan, ScenePlan, StylePlan, TransformPlan, TransitionPlan, TypographyPlan,
 };
 use toolsondesk_lib::engines::{MotionDirector, WebRenderer};
-use std::path::Path;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
+
+/// Isolated, collision-free directory for this run. Uses Cargo's per-target tmp dir when the
+/// compiler provides it, otherwise the OS temp dir. Unique by pid + nanosecond timestamp.
+fn isolated_run_dir(name: &str) -> std::path::PathBuf {
+    let base = option_env!("CARGO_TARGET_TMPDIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    base.join("mission_10_3")
+        .join(format!("{}_{}_{}", name, std::process::id(), nanos))
+}
 
 #[tokio::test]
+#[ignore = "heavy: renders 1,800 real Chromium frames (~340 MB of PNGs). Run: cargo test --test big_o_video -- --ignored --nocapture"]
 async fn test_big_o_educational_video() {
     let plan = MotionDirectorPlan {
         project: MotionProjectPlan {
@@ -197,21 +212,39 @@ async fn test_big_o_educational_video() {
     };
 
     let composition = MotionDirector::new().plan_to_composition(&plan);
-    let output_dir = Path::new("exports/mission_10_3/big_o");
+    // Isolated per-run dir under Cargo's tmp dir; never depends on the cwd (src-tauri/ vs repo root).
+    let output_dir_buf = isolated_run_dir("big_o");
+    let output_dir = output_dir_buf.as_path();
     std::fs::create_dir_all(output_dir).unwrap();
-    std::fs::write(output_dir.join("big_o_plan.json"), serde_json::to_string_pretty(&plan).unwrap()).unwrap();
-    std::fs::write(output_dir.join("big_o_composition.json"), serde_json::to_string_pretty(&composition).unwrap()).unwrap();
+    std::fs::write(
+        output_dir.join("big_o_plan.json"),
+        serde_json::to_string_pretty(&plan).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        output_dir.join("big_o_composition.json"),
+        serde_json::to_string_pretty(&composition).unwrap(),
+    )
+    .unwrap();
 
-    let persistent_dir = Path::new("/home/mateusarcedev/.local/share/ToolsOnDesk/exports/mission_10_3/big_o");
+    let persistent_dir =
+        Path::new("/home/mateusarcedev/.local/share/ToolsOnDesk/exports/mission_10_3/big_o");
     let _ = std::fs::create_dir_all(persistent_dir);
-    let _ = std::fs::write(persistent_dir.join("big_o_plan.json"), serde_json::to_string_pretty(&plan).unwrap());
-    let _ = std::fs::write(persistent_dir.join("big_o_composition.json"), serde_json::to_string_pretty(&composition).unwrap());
+    let _ = std::fs::write(
+        persistent_dir.join("big_o_plan.json"),
+        serde_json::to_string_pretty(&plan).unwrap(),
+    );
+    let _ = std::fs::write(
+        persistent_dir.join("big_o_composition.json"),
+        serde_json::to_string_pretty(&composition).unwrap(),
+    );
 
     let output_filename = "big_o_educational_60s.mp4".to_string();
     let target_video_path = output_dir.join(&output_filename);
 
     let render_options = RenderMotionOptions {
         project_id: None,
+        source_json: None,
         composition_json: serde_json::to_string(&composition).unwrap(),
         output_filename: output_filename.clone(),
         format: "mp4".to_string(),
@@ -221,19 +254,19 @@ async fn test_big_o_educational_video() {
     let cancel_token = Arc::new(AtomicBool::new(false));
 
     println!(">>> Iniciando renderização real do vídeo educativo Big O (60s, 1800 frames)...");
-    let result_path = WebRenderer::render_to_mp4(
-        &render_options,
-        output_dir,
-        cancel_token,
-        |p| {
-            if (p * 100.0) as u32 % 20 == 0 {
-                println!("Progresso da renderização: {:.1}%", p * 100.0);
-            }
-        },
-    ).await.expect("Falha ao renderizar Big O educativo via WebRenderer");
+    let result_path = WebRenderer::render_to_mp4(&render_options, output_dir, cancel_token, |p| {
+        if (p * 100.0) as u32 % 20 == 0 {
+            println!("Progresso da renderização: {:.1}%", p * 100.0);
+        }
+    })
+    .await
+    .expect("Falha ao renderizar Big O educativo via WebRenderer");
 
     println!("Vídeo renderizado com sucesso em: {}", result_path);
-    assert!(target_video_path.is_file(), "Arquivo MP4 não foi gerado no destino!");
+    assert!(
+        target_video_path.is_file(),
+        "Arquivo MP4 não foi gerado no destino!"
+    );
 
     let meta = std::fs::metadata(&target_video_path).unwrap();
     println!("Tamanho do MP4 gerado: {} bytes", meta.len());
@@ -242,28 +275,47 @@ async fn test_big_o_educational_video() {
     // Validar via ffprobe
     let probe = std::process::Command::new("ffprobe")
         .args([
-            "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "stream=width,height,r_frame_rate,nb_frames:format=duration",
-            "-of", "json",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,r_frame_rate,nb_frames:format=duration",
+            "-of",
+            "json",
             &target_video_path.to_string_lossy(),
         ])
         .output()
         .expect("ffprobe falhou");
 
-    let probe_json: serde_json::Value = serde_json::from_slice(&probe.stdout).expect("Probe JSON inválido");
-    println!("FFprobe Resultado:\n{}", serde_json::to_string_pretty(&probe_json).unwrap());
+    let probe_json: serde_json::Value =
+        serde_json::from_slice(&probe.stdout).expect("Probe JSON inválido");
+    println!(
+        "FFprobe Resultado:\n{}",
+        serde_json::to_string_pretty(&probe_json).unwrap()
+    );
 
     let stream = &probe_json["streams"][0];
     let width = stream["width"].as_u64().unwrap();
     let height = stream["height"].as_u64().unwrap();
     let nb_frames: u64 = stream["nb_frames"].as_str().unwrap().parse().unwrap();
-    let duration: f64 = probe_json["format"]["duration"].as_str().unwrap().parse().unwrap();
+    let duration: f64 = probe_json["format"]["duration"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
 
     assert_eq!(width, 1080, "Largura esperada: 1080");
     assert_eq!(height, 1920, "Altura esperada: 1920");
-    assert_eq!(nb_frames, 1800, "Esperado exatamente 1800 frames (60s @ 30fps)!");
-    assert!((duration - 60.0).abs() < 0.1, "Duração deve ser ~60.0 segundos, obtido: {:.2}", duration);
+    assert_eq!(
+        nb_frames, 1800,
+        "Esperado exatamente 1800 frames (60s @ 30fps)!"
+    );
+    assert!(
+        (duration - 60.0).abs() < 0.1,
+        "Duração deve ser ~60.0 segundos, obtido: {:.2}",
+        duration
+    );
 
     // Gerar contact sheet de validação visual com 6 cenas representativas
     let contact_sheet_path = output_dir.join("contact_sheet_big_o_6_scenes.png");
@@ -277,7 +329,10 @@ async fn test_big_o_educational_video() {
         .output();
 
     assert!(contact_sheet_path.is_file(), "Contact sheet não gerada!");
-    println!("Contact sheet gerada com sucesso em: {}", contact_sheet_path.display());
+    println!(
+        "Contact sheet gerada com sucesso em: {}",
+        contact_sheet_path.display()
+    );
 
     // Copy to persistent directory
     let persistent_mp4 = persistent_dir.join(&output_filename);
@@ -305,9 +360,12 @@ async fn test_big_o_educational_video() {
         let _ = std::process::Command::new("ffmpeg")
             .args([
                 "-y",
-                "-i", &target_video_path.to_string_lossy(),
-                "-vf", &format!("select='eq(n\\,{})'", fn_idx),
-                "-vframes", "1",
+                "-i",
+                &target_video_path.to_string_lossy(),
+                "-vf",
+                &format!("select='eq(n\\,{})'", fn_idx),
+                "-vframes",
+                "1",
                 still_path.to_str().unwrap(),
             ])
             .output();
@@ -368,8 +426,14 @@ fn create_layer(
             tracks: vec![AnimationTrack {
                 property: "opacity".to_string(),
                 keyframes: vec![
-                    Keyframe { time: 0.0, value: serde_json::json!(0.0) },
-                    Keyframe { time: 0.2, value: serde_json::json!(1.0) },
+                    Keyframe {
+                        time: 0.0,
+                        value: serde_json::json!(0.0),
+                    },
+                    Keyframe {
+                        time: 0.2,
+                        value: serde_json::json!(1.0),
+                    },
                 ],
                 easing: "ease_out".to_string(),
             }],
@@ -378,9 +442,18 @@ fn create_layer(
         z_index,
         component_type: {
             let known = [
-                "animatedgrid", "animatedarray", "animatedchart", "progresscounter",
-                "animatedbar", "diagramnode", "animatedconnector", "featurecard",
-                "screenshotshowcase", "logoreveal", "shapereveal", "comparisonchart",
+                "animatedgrid",
+                "animatedarray",
+                "animatedchart",
+                "progresscounter",
+                "animatedbar",
+                "diagramnode",
+                "animatedconnector",
+                "featurecard",
+                "screenshotshowcase",
+                "logoreveal",
+                "shapereveal",
+                "comparisonchart",
             ];
             let n = name.to_lowercase();
             if known.iter().any(|k| n.contains(k)) {
@@ -389,5 +462,6 @@ fn create_layer(
                 None
             }
         },
+        component_data: None,
     }
 }

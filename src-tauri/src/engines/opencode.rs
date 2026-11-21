@@ -1,8 +1,8 @@
 use crate::domain::OpenCodeStatus;
 use crate::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -21,7 +21,10 @@ impl OpenCodeManager {
             }
         }
 
-        let workspace_path = workspace_base.join("opencode_workspace").to_string_lossy().to_string();
+        let workspace_path = workspace_base
+            .join("opencode_workspace")
+            .to_string_lossy()
+            .to_string();
 
         OpenCodeStatus {
             installed,
@@ -42,7 +45,10 @@ impl OpenCodeManager {
         {
             // 2. LocalAppData Programs
             if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
-                let p1 = PathBuf::from(&local_app_data).join("Programs").join("OpenCode").join("opencode.exe");
+                let p1 = PathBuf::from(&local_app_data)
+                    .join("Programs")
+                    .join("OpenCode")
+                    .join("opencode.exe");
                 if p1.is_file() {
                     return Some(p1);
                 }
@@ -78,7 +84,9 @@ impl OpenCodeManager {
             let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
             Ok(ver)
         } else {
-            Err(AppError::OpenCode("Comando opencode --version retornou código de erro".into()))
+            Err(AppError::OpenCode(
+                "Comando opencode --version retornou código de erro".into(),
+            ))
         }
     }
 
@@ -107,14 +115,13 @@ impl OpenCodeManager {
         cmd.stdout(std::process::Stdio::piped());
         cmd.stderr(std::process::Stdio::piped());
 
-        let mut child = cmd.spawn()
-            .map_err(|e| AppError::OpenCode(format!("Falha ao iniciar processo do OpenCode: {}", e)))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            AppError::OpenCode(format!("Falha ao iniciar processo do OpenCode: {}", e))
+        })?;
 
         // Watch for cancellation
         let cancel_clone = cancel_token.clone();
-        let child_task = async {
-            child.wait().await
-        };
+        let child_task = async { child.wait().await };
 
         tokio::select! {
             res = child_task => {

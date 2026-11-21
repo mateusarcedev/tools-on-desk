@@ -1,4 +1,4 @@
-use crate::engines::agents::types::{find_agent_binary, AgentAuthStatus, AgentInfo, AgentModel};
+use crate::engines::agents::types::{AgentAuthStatus, AgentInfo, AgentModel, find_agent_binary};
 use crate::error::{AppError, AppResult};
 use crate::platform::processes::ProcessManager;
 use std::path::PathBuf;
@@ -10,10 +10,13 @@ pub struct ClaudeCodeDriver;
 
 impl ClaudeCodeDriver {
     pub fn find_binary() -> Option<PathBuf> {
-        find_agent_binary("claude", &[
-            ".local/bin/claude",
-            "AppData/Local/Programs/Claude/claude.exe",
-        ])
+        find_agent_binary(
+            "claude",
+            &[
+                ".local/bin/claude",
+                "AppData/Local/Programs/Claude/claude.exe",
+            ],
+        )
     }
 
     pub async fn detect() -> AgentInfo {
@@ -39,13 +42,15 @@ impl ClaudeCodeDriver {
         let mut ver_cmd = Command::new(&bin);
         ver_cmd.arg("--version");
         ProcessManager::configure_command(&mut ver_cmd);
-        let version = match tokio::time::timeout(tokio::time::Duration::from_secs(3), ver_cmd.output()).await {
-            Ok(Ok(out)) if out.status.success() => {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                Some(s)
-            }
-            _ => None,
-        };
+        let version =
+            match tokio::time::timeout(tokio::time::Duration::from_secs(3), ver_cmd.output()).await
+            {
+                Ok(Ok(out)) if out.status.success() => {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    Some(s)
+                }
+                _ => None,
+            };
 
         // Check auth status via `claude auth status`
         let mut auth_cmd = Command::new(&bin);
@@ -55,12 +60,17 @@ impl ClaudeCodeDriver {
         let mut auth_status = AgentAuthStatus::Unauthenticated;
         let mut account_info = None;
 
-        if let Ok(Ok(out)) = tokio::time::timeout(tokio::time::Duration::from_secs(3), auth_cmd.output()).await {
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(tokio::time::Duration::from_secs(3), auth_cmd.output()).await
+        {
             let stdout_str = String::from_utf8_lossy(&out.stdout);
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&stdout_str) {
                 if json.get("loggedIn").and_then(|v| v.as_bool()) == Some(true) {
                     auth_status = AgentAuthStatus::Authenticated;
-                    let email = json.get("email").and_then(|v| v.as_str()).unwrap_or("Anthropic Account");
+                    let email = json
+                        .get("email")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Anthropic Account");
                     account_info = Some(format!("Claude Subscription ({})", email));
                 } else {
                     auth_status = AgentAuthStatus::Unauthenticated;
@@ -78,12 +88,16 @@ impl ClaudeCodeDriver {
             AgentModel {
                 id: "claude-3-5-sonnet".into(),
                 name: "Claude 3.5 Sonnet".into(),
-                description: Some("Excelente desempenho e geração consistente de instruções visuais".into()),
+                description: Some(
+                    "Excelente desempenho e geração consistente de instruções visuais".into(),
+                ),
             },
             AgentModel {
                 id: "claude-3-5-haiku".into(),
                 name: "Claude 3.5 Haiku".into(),
-                description: Some("Respostas ultra-rápidas para refinamento de prompts curtos".into()),
+                description: Some(
+                    "Respostas ultra-rápidas para refinamento de prompts curtos".into(),
+                ),
             },
         ];
 
@@ -124,11 +138,13 @@ impl ClaudeCodeDriver {
         cmd.stderr(Stdio::piped());
         ProcessManager::configure_command(&mut cmd);
 
-        let mut child = cmd.spawn()
-            .map_err(|e| AppError::Internal(format!("Falha ao iniciar processo do Claude Code: {}", e)))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            AppError::Internal(format!("Falha ao iniciar processo do Claude Code: {}", e))
+        })?;
 
-        let stdout = child.stdout.take()
-            .ok_or_else(|| AppError::Internal("Não foi possível capturar stdout do Claude Code".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            AppError::Internal("Não foi possível capturar stdout do Claude Code".into())
+        })?;
 
         let mut reader = BufReader::new(stdout).lines();
         let mut output_lines = Vec::new();
@@ -137,16 +153,22 @@ impl ClaudeCodeDriver {
             output_lines.push(line);
         }
 
-        let status = child.wait().await
+        let status = child
+            .wait()
+            .await
             .map_err(|e| AppError::Internal(format!("Falha ao aguardar Claude Code: {}", e)))?;
 
         if !status.success() && output_lines.is_empty() {
-            return Err(AppError::Internal("Execução do Claude Code falhou ou requer login prévio".into()));
+            return Err(AppError::Internal(
+                "Execução do Claude Code falhou ou requer login prévio".into(),
+            ));
         }
 
         let result = output_lines.join("\n").trim().to_string();
         if result.is_empty() {
-            return Err(AppError::Internal("Claude Code retornou texto vazio".into()));
+            return Err(AppError::Internal(
+                "Claude Code retornou texto vazio".into(),
+            ));
         }
 
         Ok(result)

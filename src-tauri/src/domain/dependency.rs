@@ -28,7 +28,7 @@ pub struct DependencyInfo {
     pub id: String,
     pub name: String,
     pub description: String,
-    pub category: String, // "audio_video", "download", "documents", "system"
+    pub category: String, // "audio_video", "download", "documents", "system", "creative"
     pub status: DependencyStatus,
     pub version: Option<String>,
     pub latest_version: Option<String>,

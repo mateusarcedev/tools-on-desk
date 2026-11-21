@@ -80,11 +80,12 @@ mod win_dpapi {
             return Err("Falha na chamada CryptProtectData do Windows DPAPI".into());
         }
 
-        let slice = unsafe {
-            std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize)
-        };
+        let slice =
+            unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
         let protected = slice.to_vec();
-        unsafe { LocalFree(out_blob.pb_data as *mut std::ffi::c_void); }
+        unsafe {
+            LocalFree(out_blob.pb_data as *mut std::ffi::c_void);
+        }
         Ok(protected)
     }
 
@@ -118,11 +119,12 @@ mod win_dpapi {
             return Err("Falha na chamada CryptUnprotectData do Windows DPAPI".into());
         }
 
-        let slice = unsafe {
-            std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize)
-        };
+        let slice =
+            unsafe { std::slice::from_raw_parts(out_blob.pb_data, out_blob.cb_data as usize) };
         let unprotected = slice.to_vec();
-        unsafe { LocalFree(out_blob.pb_data as *mut std::ffi::c_void); }
+        unsafe {
+            LocalFree(out_blob.pb_data as *mut std::ffi::c_void);
+        }
         Ok(unprotected)
     }
 }
@@ -168,7 +170,8 @@ impl CredentialStore {
         {
             #[cfg(test)]
             {
-                let mode = test_helpers::TEST_KEYRING_MODE.load(std::sync::atomic::Ordering::SeqCst);
+                let mode =
+                    test_helpers::TEST_KEYRING_MODE.load(std::sync::atomic::Ordering::SeqCst);
                 if mode == 1 {
                     return true;
                 } else if mode >= 2 {
@@ -210,8 +213,9 @@ impl CredentialStore {
             let mut json = serde_json::to_vec(&map)
                 .map_err(|e| AppError::Internal(format!("Falha ao serializar vault: {}", e)))?;
 
-            let encrypted = win_dpapi::protect(&json, DPAPI_ENTROPY)
-                .map_err(|e| AppError::Security(format!("Erro Windows DPAPI ao proteger dados: {}", e)))?;
+            let encrypted = win_dpapi::protect(&json, DPAPI_ENTROPY).map_err(|e| {
+                AppError::Security(format!("Erro Windows DPAPI ao proteger dados: {}", e))
+            })?;
             Self::zeroize_bytes(&mut json);
 
             fs::write(&vault_file, encrypted)?;
@@ -228,7 +232,9 @@ impl CredentialStore {
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::piped())
                 .spawn()
-                .map_err(|e| AppError::Security(format!("Falha ao inicializar Apple Keychain: {}", e)))?;
+                .map_err(|e| {
+                    AppError::Security(format!("Falha ao inicializar Apple Keychain: {}", e))
+                })?;
 
             if let Some(mut stdin) = child.stdin.take() {
                 let mut cmd_line = format!(
@@ -240,12 +246,18 @@ impl CredentialStore {
                 Self::zeroize_bytes(unsafe { cmd_line.as_bytes_mut() });
                 drop(stdin);
                 if let Err(e) = write_res {
-                    return Err(AppError::Security(format!("Falha ao enviar comando ao Apple Keychain: {}", e)));
+                    return Err(AppError::Security(format!(
+                        "Falha ao enviar comando ao Apple Keychain: {}",
+                        e
+                    )));
                 }
             }
 
             let output = child.wait_with_output().map_err(|e| {
-                AppError::Security(format!("Falha ao aguardar resposta do Apple Keychain: {}", e))
+                AppError::Security(format!(
+                    "Falha ao aguardar resposta do Apple Keychain: {}",
+                    e
+                ))
             })?;
 
             if !output.status.success() {
@@ -266,7 +278,8 @@ impl CredentialStore {
         {
             #[cfg(test)]
             {
-                let mode = test_helpers::TEST_KEYRING_MODE.load(std::sync::atomic::Ordering::SeqCst);
+                let mode =
+                    test_helpers::TEST_KEYRING_MODE.load(std::sync::atomic::Ordering::SeqCst);
                 match mode {
                     1 => {
                         let mut guard = test_helpers::TEST_MOCK_VAULT.lock().unwrap();
@@ -297,10 +310,17 @@ impl CredentialStore {
 
             // Real Linux Secret Service execution via secret-tool with stdin piping
             let mut cmd = std::process::Command::new("secret-tool");
-            cmd.args(["store", "--label=ToolsOnDesk", "service", "ToolsOnDesk", "key", key_name])
-                .stdin(std::process::Stdio::piped())
-                .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped());
+            cmd.args([
+                "store",
+                "--label=ToolsOnDesk",
+                "service",
+                "ToolsOnDesk",
+                "key",
+                key_name,
+            ])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
 
             let mut child = cmd.spawn().map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
@@ -318,30 +338,47 @@ impl CredentialStore {
                 Self::zeroize_bytes(&mut secret_bytes);
                 drop(stdin);
                 if let Err(e) = write_res {
-                    return Err(AppError::Security(format!("Falha ao enviar credencial ao serviço de chaveiro: {}", e)));
+                    return Err(AppError::Security(format!(
+                        "Falha ao enviar credencial ao serviço de chaveiro: {}",
+                        e
+                    )));
                 }
             }
 
             let output = child.wait_with_output().map_err(|e| {
-                AppError::Security(format!("Falha ao aguardar resposta do serviço de chaveiro: {}", e))
+                AppError::Security(format!(
+                    "Falha ao aguardar resposta do serviço de chaveiro: {}",
+                    e
+                ))
             })?;
 
             if !output.status.success() {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let sanitized = Self::sanitize_secret_in_message(&stderr, secret);
                 let err_msg = sanitized.trim();
-                if err_msg.contains("IsLocked") || err_msg.contains("locked") || err_msg.contains("bloqueado") {
+                if err_msg.contains("IsLocked")
+                    || err_msg.contains("locked")
+                    || err_msg.contains("bloqueado")
+                {
                     return Err(AppError::Security(
-                        "O chaveiro do sistema está bloqueado ou o usuário cancelou o desbloqueio.".into(),
+                        "O chaveiro do sistema está bloqueado ou o usuário cancelou o desbloqueio."
+                            .into(),
                     ));
-                } else if err_msg.contains("Cannot autolaunch D-Bus") || err_msg.contains("org.freedesktop.DBus.Error") {
+                } else if err_msg.contains("Cannot autolaunch D-Bus")
+                    || err_msg.contains("org.freedesktop.DBus.Error")
+                {
                     return Err(AppError::Security(
-                        "O barramento D-Bus / Secret Service está inacessível no ambiente atual.".into(),
+                        "O barramento D-Bus / Secret Service está inacessível no ambiente atual."
+                            .into(),
                     ));
                 } else {
                     return Err(AppError::Security(format!(
                         "Erro do serviço de chaveiro seguro do sistema: {}",
-                        if err_msg.is_empty() { "Chaveiro inacessível ou falha fechada" } else { err_msg }
+                        if err_msg.is_empty() {
+                            "Chaveiro inacessível ou falha fechada"
+                        } else {
+                            err_msg
+                        }
                     )));
                 }
             }
@@ -354,7 +391,8 @@ impl CredentialStore {
         #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
         {
             Err(AppError::Security(
-                "Armazenamento de credenciais não suportado nesta plataforma sem chaveiro seguro.".into(),
+                "Armazenamento de credenciais não suportado nesta plataforma sem chaveiro seguro."
+                    .into(),
             ))
         }
     }
@@ -370,7 +408,14 @@ impl CredentialStore {
         #[cfg(target_os = "macos")]
         {
             let output = std::process::Command::new("/usr/bin/security")
-                .args(["find-generic-password", "-a", "ToolsOnDesk", "-s", key_name, "-w"])
+                .args([
+                    "find-generic-password",
+                    "-a",
+                    "ToolsOnDesk",
+                    "-s",
+                    key_name,
+                    "-w",
+                ])
                 .output();
 
             if let Ok(out) = output {
@@ -395,7 +440,8 @@ impl CredentialStore {
         {
             #[cfg(test)]
             {
-                let mode = test_helpers::TEST_KEYRING_MODE.load(std::sync::atomic::Ordering::SeqCst);
+                let mode =
+                    test_helpers::TEST_KEYRING_MODE.load(std::sync::atomic::Ordering::SeqCst);
                 if mode == 1 {
                     let guard = test_helpers::TEST_MOCK_VAULT.lock().unwrap();
                     if let Some(ref map) = *guard {
@@ -460,7 +506,13 @@ impl CredentialStore {
         #[cfg(target_os = "macos")]
         {
             let _ = std::process::Command::new("/usr/bin/security")
-                .args(["delete-generic-password", "-a", "ToolsOnDesk", "-s", key_name])
+                .args([
+                    "delete-generic-password",
+                    "-a",
+                    "ToolsOnDesk",
+                    "-s",
+                    key_name,
+                ])
                 .output();
 
             let _ = Self::delete_from_legacy_file(app_data_dir, key_name);
@@ -471,7 +523,8 @@ impl CredentialStore {
         {
             #[cfg(test)]
             {
-                let mode = test_helpers::TEST_KEYRING_MODE.load(std::sync::atomic::Ordering::SeqCst);
+                let mode =
+                    test_helpers::TEST_KEYRING_MODE.load(std::sync::atomic::Ordering::SeqCst);
                 if mode == 1 {
                     let mut guard = test_helpers::TEST_MOCK_VAULT.lock().unwrap();
                     if let Some(ref mut map) = *guard {
@@ -510,8 +563,9 @@ impl CredentialStore {
             }
 
             let encrypted = fs::read(&vault_file)?;
-            let mut decrypted = win_dpapi::unprotect(&encrypted, DPAPI_ENTROPY)
-                .map_err(|e| AppError::Security(format!("Erro Windows DPAPI ao decifrar cofre: {}", e)))?;
+            let mut decrypted = win_dpapi::unprotect(&encrypted, DPAPI_ENTROPY).map_err(|e| {
+                AppError::Security(format!("Erro Windows DPAPI ao decifrar cofre: {}", e))
+            })?;
 
             let map: HashMap<String, String> = serde_json::from_slice(&decrypted)
                 .map_err(|_| AppError::Security("Cofre seguro corrompido ou inacessível".into()))?;
@@ -535,7 +589,9 @@ impl CredentialStore {
                 if let Ok(encrypted) = fs::read(&modern_legacy) {
                     let key = Self::derive_legacy_modern_key();
                     let mut decrypted = Self::crypt_xor_stream(&encrypted, &key);
-                    if let Ok(legacy_map) = serde_json::from_slice::<HashMap<String, String>>(&decrypted) {
+                    if let Ok(legacy_map) =
+                        serde_json::from_slice::<HashMap<String, String>>(&decrypted)
+                    {
                         for (k, v) in legacy_map {
                             map.entry(k).or_insert(v);
                         }
@@ -576,7 +632,10 @@ impl CredentialStore {
     }
 
     /// Reads a secret from legacy files (.vault_secure.enc or .vault_keys.enc) in memory for migration
-    pub fn read_legacy_migration_secret(app_data_dir: &Path, key_name: &str) -> AppResult<Option<String>> {
+    pub fn read_legacy_migration_secret(
+        app_data_dir: &Path,
+        key_name: &str,
+    ) -> AppResult<Option<String>> {
         let modern_legacy_file = app_data_dir.join(".vault_secure.enc");
         if modern_legacy_file.exists() {
             if let Ok(encrypted) = fs::read(&modern_legacy_file) {
@@ -651,7 +710,11 @@ impl CredentialStore {
         if key.len() <= 8 {
             return "••••••••".to_string();
         }
-        let prefix = if key.starts_with("nvapi-") { "nvapi-" } else { "" };
+        let prefix = if key.starts_with("nvapi-") {
+            "nvapi-"
+        } else {
+            ""
+        };
         let suffix = &key[key.len() - 4..];
         format!("{}••••••••{}", prefix, suffix)
     }
@@ -671,7 +734,9 @@ impl CredentialStore {
     /// Overwrites in-memory byte buffers with zeroes before deallocation
     pub fn zeroize_bytes(buffer: &mut [u8]) {
         for b in buffer.iter_mut() {
-            unsafe { std::ptr::write_volatile(b, 0); }
+            unsafe {
+                std::ptr::write_volatile(b, 0);
+            }
         }
     }
 
@@ -754,7 +819,10 @@ impl CredentialStore {
     }
 
     #[cfg(test)]
-    pub fn write_test_legacy_file(file_path: &Path, map: &HashMap<String, String>) -> AppResult<()> {
+    pub fn write_test_legacy_file(
+        file_path: &Path,
+        map: &HashMap<String, String>,
+    ) -> AppResult<()> {
         let mut json = serde_json::to_vec(map)
             .map_err(|e| AppError::Internal(format!("Falha ao serializar mock: {}", e)))?;
         let key = Self::derive_legacy_modern_key();
@@ -768,8 +836,8 @@ impl CredentialStore {
 #[cfg(test)]
 pub mod test_helpers {
     use std::collections::HashMap;
-    use std::sync::atomic::AtomicU8;
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicU8;
 
     // Mutex to synchronize tests so concurrent test threads do not collide
     pub static TEST_LOCK: Mutex<()> = Mutex::new(());

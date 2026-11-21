@@ -1,9 +1,11 @@
-use crate::domain::{VideoCompressOptions, VideoConvertOptions, VideoExtractFrameOptions, VideoTrimOptions};
+use crate::domain::{
+    VideoCompressOptions, VideoConvertOptions, VideoExtractFrameOptions, VideoTrimOptions,
+};
 use crate::engines::{ExternalToolManager, MediaEngine};
 use crate::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 pub struct VideoEngine;
 
@@ -18,21 +20,33 @@ impl VideoEngine {
     {
         let input_path = Path::new(&options.input_path);
         if !input_path.is_file() {
-            return Err(AppError::InvalidInput(format!("Arquivo de vídeo não encontrado: {}", options.input_path)));
+            return Err(AppError::InvalidInput(format!(
+                "Arquivo de vídeo não encontrado: {}",
+                options.input_path
+            )));
         }
 
         let media_info = MediaEngine::probe(&options.input_path).await.ok();
-        let total_duration = media_info.as_ref().map(|m| m.duration_seconds).unwrap_or(0.0);
+        let total_duration = media_info
+            .as_ref()
+            .map(|m| m.duration_seconds)
+            .unwrap_or(0.0);
 
         let ffmpeg_path = ExternalToolManager::get_ffmpeg()?;
 
         let target_ext = options.format.to_lowercase().replace('.', "");
         let output_dir = match &options.output_dir {
             Some(dir) => PathBuf::from(dir),
-            None => input_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf(),
+            None => input_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
         };
 
-        let file_stem = input_path.file_stem().and_then(|s| s.to_str()).unwrap_or("video");
+        let file_stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video");
         let target_path = Self::resolve_unique_path(&output_dir, file_stem, &target_ext);
 
         let mut args: Vec<String> = vec![
@@ -194,19 +208,32 @@ impl VideoEngine {
     {
         let input_path = Path::new(&options.input_path);
         if !input_path.is_file() {
-            return Err(AppError::InvalidInput(format!("Arquivo de vídeo não encontrado: {}", options.input_path)));
+            return Err(AppError::InvalidInput(format!(
+                "Arquivo de vídeo não encontrado: {}",
+                options.input_path
+            )));
         }
 
         let total_duration = (options.end_seconds - options.start_seconds).max(0.1);
         let ffmpeg_path = ExternalToolManager::get_ffmpeg()?;
 
-        let ext = input_path.extension().and_then(|s| s.to_str()).unwrap_or("mp4").to_lowercase();
+        let ext = input_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("mp4")
+            .to_lowercase();
         let output_dir = match &options.output_dir {
             Some(dir) => PathBuf::from(dir),
-            None => input_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf(),
+            None => input_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
         };
 
-        let file_stem = input_path.file_stem().and_then(|s| s.to_str()).unwrap_or("video");
+        let file_stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video");
         let target_stem = format!("{}_corte", file_stem);
         let target_path = Self::resolve_unique_path(&output_dir, &target_stem, &ext);
 
@@ -270,7 +297,10 @@ impl VideoEngine {
     pub async fn extract_frame(options: &VideoExtractFrameOptions) -> AppResult<String> {
         let input_path = Path::new(&options.input_path);
         if !input_path.is_file() {
-            return Err(AppError::InvalidInput(format!("Arquivo de vídeo não encontrado: {}", options.input_path)));
+            return Err(AppError::InvalidInput(format!(
+                "Arquivo de vídeo não encontrado: {}",
+                options.input_path
+            )));
         }
 
         let ffmpeg_path = ExternalToolManager::get_ffmpeg()?;
@@ -283,10 +313,16 @@ impl VideoEngine {
 
         let output_dir = match &options.output_dir {
             Some(dir) => PathBuf::from(dir),
-            None => input_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf(),
+            None => input_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
         };
 
-        let file_stem = input_path.file_stem().and_then(|s| s.to_str()).unwrap_or("video");
+        let file_stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("video");
         let target_stem = format!("{}_frame_{:.1}s", file_stem, options.timestamp_seconds);
         let target_path = Self::resolve_unique_path(&output_dir, &target_stem, ext);
 
@@ -304,7 +340,8 @@ impl VideoEngine {
         ];
 
         let cancel_token = Arc::new(AtomicBool::new(false));
-        ExternalToolManager::run_with_cancellation(&ffmpeg_path, &args, cancel_token, |_| {}).await?;
+        ExternalToolManager::run_with_cancellation(&ffmpeg_path, &args, cancel_token, |_| {})
+            .await?;
 
         Ok(target_path.to_string_lossy().to_string())
     }

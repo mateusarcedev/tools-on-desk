@@ -1,4 +1,4 @@
-use crate::engines::agents::types::{find_agent_binary, AgentAuthStatus, AgentInfo, AgentModel};
+use crate::engines::agents::types::{AgentAuthStatus, AgentInfo, AgentModel, find_agent_binary};
 use crate::error::{AppError, AppResult};
 use crate::platform::processes::ProcessManager;
 use std::path::PathBuf;
@@ -10,11 +10,14 @@ pub struct CodexDriver;
 
 impl CodexDriver {
     pub fn find_binary() -> Option<PathBuf> {
-        find_agent_binary("codex", &[
-            ".local/bin/codex",
-            ".cargo/bin/codex",
-            "AppData/Local/Programs/Codex/codex.exe",
-        ])
+        find_agent_binary(
+            "codex",
+            &[
+                ".local/bin/codex",
+                ".cargo/bin/codex",
+                "AppData/Local/Programs/Codex/codex.exe",
+            ],
+        )
     }
 
     pub async fn detect() -> AgentInfo {
@@ -40,13 +43,15 @@ impl CodexDriver {
         let mut ver_cmd = Command::new(&bin);
         ver_cmd.arg("--version");
         ProcessManager::configure_command(&mut ver_cmd);
-        let version = match tokio::time::timeout(tokio::time::Duration::from_secs(3), ver_cmd.output()).await {
-            Ok(Ok(out)) if out.status.success() => {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                Some(s)
-            }
-            _ => None,
-        };
+        let version =
+            match tokio::time::timeout(tokio::time::Duration::from_secs(3), ver_cmd.output()).await
+            {
+                Ok(Ok(out)) if out.status.success() => {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    Some(s)
+                }
+                _ => None,
+            };
 
         // Check auth status via `codex doctor`
         let mut doc_cmd = Command::new(&bin);
@@ -56,12 +61,16 @@ impl CodexDriver {
         let mut auth_status = AgentAuthStatus::Unauthenticated;
         let mut account_info = None;
 
-        if let Ok(Ok(out)) = tokio::time::timeout(tokio::time::Duration::from_secs(3), doc_cmd.output()).await {
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(tokio::time::Duration::from_secs(3), doc_cmd.output()).await
+        {
             let stdout_str = String::from_utf8_lossy(&out.stdout);
             let stderr_str = String::from_utf8_lossy(&out.stderr);
             let combined = format!("{}\n{}", stdout_str, stderr_str);
 
-            if combined.contains("stored auth mode: chatgpt") || combined.contains("stored ChatGPT tokens: true") {
+            if combined.contains("stored auth mode: chatgpt")
+                || combined.contains("stored ChatGPT tokens: true")
+            {
                 auth_status = AgentAuthStatus::Authenticated;
                 account_info = Some("ChatGPT Subscription (Codex App-Server Active)".into());
             } else if combined.contains("logged in") || combined.contains("Authenticated") {
@@ -116,8 +125,9 @@ impl CodexDriver {
         system_instruction: Option<&str>,
         image_paths: &[String],
     ) -> AppResult<String> {
-        let bin = Self::find_binary()
-            .ok_or_else(|| AppError::Internal("Binário do Codex não encontrado no sistema".into()))?;
+        let bin = Self::find_binary().ok_or_else(|| {
+            AppError::Internal("Binário do Codex não encontrado no sistema".into())
+        })?;
 
         let mut full_prompt = String::new();
         if let Some(sys) = system_instruction {
@@ -146,11 +156,13 @@ impl CodexDriver {
         cmd.stderr(Stdio::piped());
         ProcessManager::configure_command(&mut cmd);
 
-        let mut child = cmd.spawn()
-            .map_err(|e| AppError::Internal(format!("Falha ao iniciar processo do Codex: {}", e)))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            AppError::Internal(format!("Falha ao iniciar processo do Codex: {}", e))
+        })?;
 
-        let stdout = child.stdout.take()
-            .ok_or_else(|| AppError::Internal("Não foi possível capturar stdout do Codex".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            AppError::Internal("Não foi possível capturar stdout do Codex".into())
+        })?;
 
         let mut reader = BufReader::new(stdout).lines();
         let mut final_response = String::new();
@@ -170,15 +182,20 @@ impl CodexDriver {
             }
         }
 
-        let status = child.wait().await
-            .map_err(|e| AppError::Internal(format!("Falha ao aguardar processo do Codex: {}", e)))?;
+        let status = child.wait().await.map_err(|e| {
+            AppError::Internal(format!("Falha ao aguardar processo do Codex: {}", e))
+        })?;
 
         if !status.success() && final_response.is_empty() {
-            return Err(AppError::Internal("Processo do Codex finalizou com código de erro".into()));
+            return Err(AppError::Internal(
+                "Processo do Codex finalizou com código de erro".into(),
+            ));
         }
 
         if final_response.is_empty() {
-            return Err(AppError::Internal("Codex não retornou mensagem de resposta".into()));
+            return Err(AppError::Internal(
+                "Codex não retornou mensagem de resposta".into(),
+            ));
         }
 
         Ok(final_response)

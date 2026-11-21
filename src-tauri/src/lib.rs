@@ -1,4 +1,9 @@
-#![allow(dead_code, clippy::collapsible_if, clippy::should_implement_trait, clippy::large_enum_variant)]
+#![allow(
+    dead_code,
+    clippy::collapsible_if,
+    clippy::should_implement_trait,
+    clippy::large_enum_variant
+)]
 
 pub mod commands;
 pub mod domain;
@@ -13,8 +18,8 @@ pub mod utils;
 mod tests;
 
 use storage::Db;
-use tauri::Manager;
 use tasks::TaskManager;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -31,7 +36,8 @@ pub fn run() {
                 let _ = crate::storage::MigrationManager::run_migration(Some(app.handle()));
             }
 
-            let db = Db::new(&db_path).expect("Falha ao inicializar o banco de dados SQLite do ToolsOnDesk");
+            let db = Db::new(&db_path)
+                .expect("Falha ao inicializar o banco de dados SQLite do ToolsOnDesk");
             let mut task_mgr = TaskManager::new(db.clone(), Some(app.handle().clone()));
             task_mgr.set_app_handle(app.handle().clone());
 
@@ -138,9 +144,6 @@ pub fn run() {
             commands::add_asset_to_motion_composition,
             commands::generate_motion_plan,
             commands::convert_plan_to_composition,
-            commands::save_frame,
-            commands::frames_complete,
-            commands::render_motion_web,
             commands::get_migration_status,
             commands::run_migration,
             commands::dismiss_migration_prompt,

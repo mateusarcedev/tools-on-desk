@@ -5,8 +5,8 @@ use crate::engines::ExternalToolManager;
 use crate::error::{AppError, AppResult};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tokio::process::Command;
 
 pub struct DownloadEngine;
@@ -14,7 +14,9 @@ pub struct DownloadEngine;
 impl DownloadEngine {
     pub fn detect_platform(url: &str) -> (&'static str, &'static str) {
         let lower = url.to_lowercase();
-        if lower.contains("youtube.com/shorts") || (lower.contains("youtu.be/") && lower.contains("shorts")) {
+        if lower.contains("youtube.com/shorts")
+            || (lower.contains("youtu.be/") && lower.contains("shorts"))
+        {
             ("youtube_shorts", "YouTube Shorts")
         } else if lower.contains("youtube.com") || lower.contains("youtu.be") {
             ("youtube", "YouTube")
@@ -48,12 +50,18 @@ impl DownloadEngine {
     pub fn validate_url(url: &str) -> AppResult<()> {
         let trimmed = url.trim();
         if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-            return Err(AppError::InvalidInput("A URL deve iniciar com http:// ou https://".into()));
+            return Err(AppError::InvalidInput(
+                "A URL deve iniciar com http:// ou https://".into(),
+            ));
         }
 
         // Prevent shell metacharacters and suspicious control characters
-        if trimmed.contains(['\n', '\r', ';', '&', '|', '`', '$', '<', '>', '"', '\'', '\\']) {
-            return Err(AppError::InvalidInput("A URL contém caracteres inválidos ou suspeitos".into()));
+        if trimmed.contains([
+            '\n', '\r', ';', '&', '|', '`', '$', '<', '>', '"', '\'', '\\',
+        ]) {
+            return Err(AppError::InvalidInput(
+                "A URL contém caracteres inválidos ou suspeitos".into(),
+            ));
         }
 
         // SSRF protection: parse host
@@ -73,7 +81,9 @@ impl DownloadEngine {
             .to_lowercase();
 
         if host.is_empty() {
-            return Err(AppError::InvalidInput("URL sem domínio ou endereço válido".into()));
+            return Err(AppError::InvalidInput(
+                "URL sem domínio ou endereço válido".into(),
+            ));
         }
 
         // Block loopback, localhost, and local network destinations
@@ -137,13 +147,17 @@ impl DownloadEngine {
             cmd.creation_flags(0x08000000);
         }
 
-        let output = cmd.output().await.map_err(|e| {
-            AppError::Internal(format!("Falha ao executar yt-dlp: {}", e))
-        })?;
+        let output = cmd
+            .output()
+            .await
+            .map_err(|e| AppError::Internal(format!("Falha ao executar yt-dlp: {}", e)))?;
 
         if !output.status.success() {
             let err = String::from_utf8_lossy(&output.stderr);
-            return Err(AppError::Internal(format!("yt-dlp não conseguiu obter informações da mídia: {}", err)));
+            return Err(AppError::Internal(format!(
+                "yt-dlp não conseguiu obter informações da mídia: {}",
+                err
+            )));
         }
 
         let json_str = String::from_utf8_lossy(&output.stdout);
@@ -152,10 +166,20 @@ impl DownloadEngine {
         })?;
 
         let is_playlist = val.get("_type").and_then(|v| v.as_str()) == Some("playlist");
-        let title = val.get("title").and_then(|v| v.as_str()).unwrap_or("Sem título").to_string();
-        let uploader = val.get("uploader").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let title = val
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Sem título")
+            .to_string();
+        let uploader = val
+            .get("uploader")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
         let duration_seconds = val.get("duration").and_then(|v| v.as_f64());
-        let thumbnail_url = val.get("thumbnail").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let thumbnail_url = val
+            .get("thumbnail")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string());
 
         let mut playlist_items = None;
         let mut formats = Vec::new();
@@ -164,14 +188,27 @@ impl DownloadEngine {
             if let Some(entries) = val.get("entries").and_then(|v| v.as_array()) {
                 let mut items = Vec::new();
                 for entry in entries {
-                    let id = entry.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    let item_title = entry.get("title").and_then(|v| v.as_str()).unwrap_or("Item").to_string();
-                    let item_url = entry.get("url").and_then(|v| v.as_str())
+                    let id = entry
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let item_title = entry
+                        .get("title")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Item")
+                        .to_string();
+                    let item_url = entry
+                        .get("url")
+                        .and_then(|v| v.as_str())
                         .or_else(|| entry.get("webpage_url").and_then(|v| v.as_str()))
                         .unwrap_or(url)
                         .to_string();
                     let item_duration = entry.get("duration").and_then(|v| v.as_f64());
-                    let item_uploader = entry.get("uploader").and_then(|v| v.as_str()).map(|s| s.to_string());
+                    let item_uploader = entry
+                        .get("uploader")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string());
 
                     if !id.is_empty() || !item_title.is_empty() {
                         items.push(PlaylistItemInfo {
@@ -192,10 +229,22 @@ impl DownloadEngine {
                     None => continue,
                 };
 
-                let extension = f.get("ext").and_then(|v| v.as_str()).unwrap_or("mp4").to_string();
-                let resolution = f.get("resolution").and_then(|v| v.as_str()).map(|s| s.to_string());
-                let note = f.get("format_note").and_then(|v| v.as_str()).map(|s| s.to_string());
-                let filesize_approx = f.get("filesize_approx").and_then(|v| v.as_u64())
+                let extension = f
+                    .get("ext")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("mp4")
+                    .to_string();
+                let resolution = f
+                    .get("resolution")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let note = f
+                    .get("format_note")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string());
+                let filesize_approx = f
+                    .get("filesize_approx")
+                    .and_then(|v| v.as_u64())
                     .or_else(|| f.get("filesize").and_then(|v| v.as_u64()));
 
                 let vcodec = f.get("vcodec").and_then(|v| v.as_str()).unwrap_or("none");
@@ -299,7 +348,10 @@ impl DownloadEngine {
             let _ = std::fs::create_dir_all(&output_dir);
         }
 
-        let out_template = output_dir.join("%(title)s.%(ext)s").to_string_lossy().to_string();
+        let out_template = output_dir
+            .join("%(title)s.%(ext)s")
+            .to_string_lossy()
+            .to_string();
 
         let mut args: Vec<String> = vec![
             "--newline".to_string(),
@@ -329,9 +381,14 @@ impl DownloadEngine {
         } else if let Some(q) = &options.quality {
             args.push("-f".to_string());
             match q.as_str() {
-                "1080p" => args.push("bestvideo[height<=1080]+bestaudio/best[height<=1080]/best".to_string()),
-                "720p" => args.push("bestvideo[height<=720]+bestaudio/best[height<=720]/best".to_string()),
-                "480p" => args.push("bestvideo[height<=480]+bestaudio/best[height<=480]/best".to_string()),
+                "1080p" => args
+                    .push("bestvideo[height<=1080]+bestaudio/best[height<=1080]/best".to_string()),
+                "720p" => {
+                    args.push("bestvideo[height<=720]+bestaudio/best[height<=720]/best".to_string())
+                }
+                "480p" => {
+                    args.push("bestvideo[height<=480]+bestaudio/best[height<=480]/best".to_string())
+                }
                 _ => args.push("bestvideo+bestaudio/best".to_string()),
             }
         }

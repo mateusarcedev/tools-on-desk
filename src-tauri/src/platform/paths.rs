@@ -95,7 +95,10 @@ impl PathManager {
         #[cfg(target_os = "macos")]
         {
             if let Ok(home) = env::var("HOME") {
-                return PathBuf::from(home).join("Library").join("Caches").join("ToolsOnDesk");
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Caches")
+                    .join("ToolsOnDesk");
             }
         }
 
@@ -139,6 +142,11 @@ impl PathManager {
         Self::app_root_dir().join("projects")
     }
 
+    /// MOTION editable project bundles, indexed by the Creative Studio project ID.
+    pub fn motion_project_dir(project_id: &str) -> PathBuf {
+        Self::projects_dir().join("motion").join(project_id)
+    }
+
     /// Subdirectory for creative assets
     pub fn assets_dir() -> PathBuf {
         Self::app_root_dir().join("assets")
@@ -166,6 +174,26 @@ impl PathManager {
         Self::app_root_dir().join("skills")
     }
 
+    /// App-owned MOTION npm runtime (Core, CLI, installer and official Skills).
+    pub fn motion_runtime_dir() -> PathBuf {
+        Self::motion_runtime_root_dir().join("runtime")
+    }
+
+    /// Root for staged MOTION runtime installs; never shared with user Skills.
+    pub fn motion_runtime_root_dir() -> PathBuf {
+        Self::app_root_dir().join("motion")
+    }
+
+    /// Cache root for Playwright browsers managed by MOTION.
+    pub fn motion_browser_dir() -> PathBuf {
+        Self::motion_browser_root_dir().join("playwright-browsers")
+    }
+
+    /// Root for staged Playwright downloads before they become active.
+    pub fn motion_browser_root_dir() -> PathBuf {
+        Self::cache_dir().join("motion")
+    }
+
     /// Subdirectory for system and migration backups
     pub fn backups_dir() -> PathBuf {
         Self::app_root_dir().join("backups")
@@ -176,7 +204,10 @@ impl PathManager {
         #[cfg(target_os = "macos")]
         {
             if let Ok(home) = env::var("HOME") {
-                return PathBuf::from(home).join("Library").join("Logs").join("ToolsOnDesk");
+                return PathBuf::from(home)
+                    .join("Library")
+                    .join("Logs")
+                    .join("ToolsOnDesk");
             }
         }
 
@@ -194,6 +225,8 @@ impl PathManager {
             Self::assets_dir(),
             Self::vault_dir(),
             Self::skills_dir(),
+            Self::motion_runtime_root_dir(),
+            Self::motion_browser_root_dir(),
             Self::backups_dir(),
             Self::cache_dir(),
             Self::logs_dir(),

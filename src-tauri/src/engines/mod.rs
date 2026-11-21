@@ -8,6 +8,7 @@ pub mod image_engine;
 pub mod media_engine;
 pub mod motion;
 pub mod motion_director;
+pub mod motion_studio;
 pub mod nvidia;
 pub mod opencode;
 pub mod poster_engine;
@@ -25,11 +26,14 @@ pub use external_tools::{ExternalToolManager, ExternalToolsStatus, ToolStatus};
 pub use image_engine::ImageEngine;
 pub use media_engine::MediaEngine;
 pub use motion::MotionEngine;
-pub use motion_director::{MotionDirector, MotionDirectorPlan, MotionBriefing, ReferenceInput, SceneConfig};
+pub use motion_director::{
+    MotionBriefing, MotionDirector, MotionDirectorPlan, ReferenceInput, SceneConfig,
+};
+pub use motion_studio::MotionStudioManager;
 pub use nvidia::{NvidiaAIProvider, NvidiaValidationResult};
-pub use reference_engine::ReferenceEngine;
 pub use opencode::OpenCodeManager;
 pub use poster_engine::PosterEngine;
-pub use renderer::{WebRenderer, save_frame, frames_complete, render_motion_web};
+pub use reference_engine::ReferenceEngine;
+pub use renderer::WebRenderer;
 pub use skills::SkillManager;
 pub use video_engine::VideoEngine;

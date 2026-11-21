@@ -1,8 +1,8 @@
 use crate::domain::{DependencyInfo, FirstRunStatus, SystemDiagnostics};
 use crate::engines::DependencyManager;
 use crate::storage::Db;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use tauri::{AppHandle, State};
 
 #[tauri::command]
@@ -23,17 +23,19 @@ pub async fn install_dependency(
 ) -> Result<(), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     match name.as_str() {
-        "ffmpeg" | "ffprobe" => {
-            DependencyManager::install_ffmpeg(Some(&app), cancel, Some(&db))
-                .await
-                .map_err(|e| e.to_string())
-        }
-        "yt-dlp" => {
-            DependencyManager::install_or_update_ytdlp(Some(&app), cancel, Some(&db))
-                .await
-                .map_err(|e| e.to_string())
-        }
-        _ => Err(format!("Dependência desconhecida para instalação: {}", name)),
+        "ffmpeg" | "ffprobe" => DependencyManager::install_ffmpeg(Some(&app), cancel, Some(&db))
+            .await
+            .map_err(|e| e.to_string()),
+        "yt-dlp" => DependencyManager::install_or_update_ytdlp(Some(&app), cancel, Some(&db))
+            .await
+            .map_err(|e| e.to_string()),
+        "motion-studio" => DependencyManager::install_motion_studio(Some(&app), cancel)
+            .await
+            .map_err(|e| e.to_string()),
+        _ => Err(format!(
+            "Dependência desconhecida para instalação: {}",
+            name
+        )),
     }
 }
 
@@ -45,16 +47,15 @@ pub async fn update_dependency(
 ) -> Result<(), String> {
     let cancel = Arc::new(AtomicBool::new(false));
     match name.as_str() {
-        "yt-dlp" => {
-            DependencyManager::install_or_update_ytdlp(Some(&app), cancel, Some(&db))
-                .await
-                .map_err(|e| e.to_string())
-        }
-        "ffmpeg" | "ffprobe" => {
-            DependencyManager::install_ffmpeg(Some(&app), cancel, Some(&db))
-                .await
-                .map_err(|e| e.to_string())
-        }
+        "yt-dlp" => DependencyManager::install_or_update_ytdlp(Some(&app), cancel, Some(&db))
+            .await
+            .map_err(|e| e.to_string()),
+        "ffmpeg" | "ffprobe" => DependencyManager::install_ffmpeg(Some(&app), cancel, Some(&db))
+            .await
+            .map_err(|e| e.to_string()),
+        "motion-studio" => DependencyManager::install_motion_studio(Some(&app), cancel)
+            .await
+            .map_err(|e| e.to_string()),
         _ => Err(format!("Atualização não suportada para: {}", name)),
     }
 }
@@ -89,15 +90,13 @@ pub async fn verify_dependency(name: String, db: State<'_, Db>) -> Result<Depend
         )
         .await),
         "libreoffice" => Ok(DependencyManager::inspect_libreoffice(Some(&db)).await),
+        "motion-studio" => Ok(DependencyManager::inspect_motion_studio().await),
         _ => Err(format!("Dependência desconhecida: {}", name)),
     }
 }
 
 #[tauri::command]
-pub async fn set_custom_libreoffice_path(
-    path: String,
-    db: State<'_, Db>,
-) -> Result<(), String> {
+pub async fn set_custom_libreoffice_path(path: String, db: State<'_, Db>) -> Result<(), String> {
     DependencyManager::set_custom_libreoffice_path(&db, &path).map_err(|e| e.to_string())
 }
 

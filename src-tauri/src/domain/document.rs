@@ -40,7 +40,7 @@ pub struct PdfMergeOptions {
 pub struct PdfSplitOptions {
     pub source_path: String,
     pub target_dir: String,
-    pub mode: String, // "all", "ranges", "every_n"
+    pub mode: String,           // "all", "ranges", "every_n"
     pub ranges: Option<String>, // e.g. "1-3, 5, 8-10"
     pub every_n: Option<u32>,
     pub export_single: Option<bool>,

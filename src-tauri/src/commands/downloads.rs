@@ -27,9 +27,15 @@ pub async fn start_download(
     let task_id = Uuid::new_v4().to_string();
 
     let op_label = if options.audio_only {
-        format!("Download Áudio ({})", options.audio_format.as_deref().unwrap_or("MP3"))
+        format!(
+            "Download Áudio ({})",
+            options.audio_format.as_deref().unwrap_or("MP3")
+        )
     } else {
-        format!("Download Vídeo ({})", options.quality.as_deref().unwrap_or("Melhor"))
+        format!(
+            "Download Vídeo ({})",
+            options.quality.as_deref().unwrap_or("Melhor")
+        )
     };
 
     let options_json = serde_json::to_string(&options).ok();

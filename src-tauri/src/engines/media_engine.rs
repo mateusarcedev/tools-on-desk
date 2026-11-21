@@ -11,7 +11,10 @@ impl MediaEngine {
     pub async fn probe(file_path: &str) -> AppResult<MediaInfo> {
         let path = Path::new(file_path);
         if !path.exists() {
-            return Err(AppError::InvalidInput(format!("Arquivo não encontrado: {}", file_path)));
+            return Err(AppError::InvalidInput(format!(
+                "Arquivo não encontrado: {}",
+                file_path
+            )));
         }
 
         let ffprobe_path = ExternalToolManager::get_ffprobe()?;
@@ -32,13 +35,17 @@ impl MediaEngine {
             cmd.creation_flags(0x08000000);
         }
 
-        let output = cmd.output().await.map_err(|e| {
-            AppError::Internal(format!("Falha ao executar ffprobe: {}", e))
-        })?;
+        let output = cmd
+            .output()
+            .await
+            .map_err(|e| AppError::Internal(format!("Falha ao executar ffprobe: {}", e)))?;
 
         if !output.status.success() {
             let err_text = String::from_utf8_lossy(&output.stderr);
-            return Err(AppError::Internal(format!("ffprobe retornou erro: {}", err_text)));
+            return Err(AppError::Internal(format!(
+                "ffprobe retornou erro: {}",
+                err_text
+            )));
         }
 
         let json_str = String::from_utf8_lossy(&output.stdout);
@@ -63,9 +70,7 @@ impl MediaEngine {
             .get("size")
             .and_then(|v| v.as_str())
             .and_then(|s| s.parse::<u64>().ok())
-            .unwrap_or_else(|| {
-                std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
-            });
+            .unwrap_or_else(|| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0));
 
         let bit_rate = format_obj
             .get("bit_rate")
@@ -77,7 +82,10 @@ impl MediaEngine {
 
         if let Some(streams) = val.get("streams").and_then(|v| v.as_array()) {
             for (i, stream) in streams.iter().enumerate() {
-                let codec_type = stream.get("codec_type").and_then(|v| v.as_str()).unwrap_or("");
+                let codec_type = stream
+                    .get("codec_type")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
                 let codec_name = stream
                     .get("codec_name")
                     .and_then(|v| v.as_str())
@@ -101,11 +109,7 @@ impl MediaEngine {
                             if parts.len() == 2 {
                                 let num: f64 = parts[0].parse().ok()?;
                                 let den: f64 = parts[1].parse().ok()?;
-                                if den > 0.0 {
-                                    Some(num / den)
-                                } else {
-                                    None
-                                }
+                                if den > 0.0 { Some(num / den) } else { None }
                             } else {
                                 s.parse::<f64>().ok()
                             }
@@ -127,7 +131,8 @@ impl MediaEngine {
                         .and_then(|s| s.parse::<u32>().ok())
                         .unwrap_or(44100);
 
-                    let channels = stream.get("channels").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
+                    let channels =
+                        stream.get("channels").and_then(|v| v.as_u64()).unwrap_or(2) as u32;
 
                     audio_streams.push(AudioStreamInfo {
                         index: i,

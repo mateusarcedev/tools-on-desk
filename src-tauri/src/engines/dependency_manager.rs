@@ -7,17 +7,28 @@ use crate::storage::Db;
 use futures_util::StreamExt;
 use sha2::{Digest, Sha256};
 use std::env;
+use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use uuid::Uuid;
 
 pub struct DependencyManager;
+
+const MOTION_STUDIO_VERSION: &str = "1.1.1";
+const MOTION_STUDIO_PACKAGES: &[&str] = &[
+    "@technomanceer/motion-core",
+    "@technomanceer/motion-cli",
+    "@technomanceer/motion-studio",
+    "@technomanceer/motion-studio-skills",
+];
 
 impl DependencyManager {
     /// Returns the application-managed directory for external binaries.
@@ -27,6 +38,601 @@ impl DependencyManager {
         let dir = crate::utils::PathManager::binaries_dir();
         let _ = fs::create_dir_all(&dir);
         dir
+    }
+
+    /// Exact npm specifications used by the managed MOTION runtime.
+    pub fn motion_package_install_specs() -> Vec<String> {
+        MOTION_STUDIO_PACKAGES
+            .iter()
+            .map(|package| format!("{package}@{MOTION_STUDIO_VERSION}"))
+            .collect()
+    }
+
+    /// Install arguments are deliberately local, exact, and script-free.
+    pub fn motion_npm_install_args(runtime_dir: &Path) -> Vec<OsString> {
+        let mut args = vec![
+            OsString::from("install"),
+            OsString::from("--prefix"),
+            runtime_dir.as_os_str().to_owned(),
+            OsString::from("--save-exact"),
+            OsString::from("--ignore-scripts"),
+            OsString::from("--no-audit"),
+            OsString::from("--no-fund"),
+            OsString::from("--global=false"),
+        ];
+        args.extend(
+            Self::motion_package_install_specs()
+                .into_iter()
+                .map(OsString::from),
+        );
+        args
+    }
+
+    /// Run the official installer against an app-owned workspace and the MOTION profile only.
+    pub fn motion_studio_init_args() -> Vec<String> {
+        vec![
+            "init".into(),
+            "--profile=interactive".into(),
+            "--agents=codex".into(),
+            "--strict".into(),
+            "--json".into(),
+        ]
+    }
+
+    fn motion_installed_versions(runtime_dir: &Path) -> Option<Vec<String>> {
+        MOTION_STUDIO_PACKAGES
+            .iter()
+            .map(|package| {
+                let package_path = runtime_dir
+                    .join("node_modules")
+                    .join(package)
+                    .join("package.json");
+                let data = fs::read_to_string(package_path).ok()?;
+                let value: serde_json::Value = serde_json::from_str(&data).ok()?;
+                value.get("version")?.as_str().map(str::to_owned)
+            })
+            .collect()
+    }
+
+    fn motion_browser_ready(browser_dir: &Path) -> bool {
+        fs::read_dir(browser_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry.file_name().to_string_lossy().starts_with("chromium-")
+                    && entry.path().is_dir()
+            })
+    }
+
+    /// Reports whether the app-managed runtime has all exact packages, Skill, and browser files.
+    pub fn is_motion_studio_installed() -> bool {
+        let runtime_dir = crate::platform::PathManager::motion_runtime_dir();
+        let versions = Self::motion_installed_versions(&runtime_dir);
+        let packages_ready = versions
+            .as_ref()
+            .map(|versions| {
+                versions
+                    .iter()
+                    .all(|version| version == MOTION_STUDIO_VERSION)
+            })
+            .unwrap_or(false);
+        let manifest_path = runtime_dir.join(".motion").join("install.json");
+        let manifest_ready = fs::read_to_string(manifest_path)
+            .ok()
+            .and_then(|data| serde_json::from_str::<serde_json::Value>(&data).ok())
+            .and_then(|manifest| manifest.get("status")?.as_str().map(str::to_owned))
+            .map(|status| status == "complete")
+            .unwrap_or(false);
+        packages_ready
+            && manifest_ready
+            && runtime_dir
+                .join(".agents")
+                .join("skills")
+                .join("explainer-motion")
+                .join("SKILL.md")
+                .is_file()
+            && Self::motion_browser_ready(&crate::platform::PathManager::motion_browser_dir())
+    }
+
+    pub async fn inspect_motion_studio() -> DependencyInfo {
+        let runtime_dir = crate::platform::PathManager::motion_runtime_dir();
+        let browser_dir = crate::platform::PathManager::motion_browser_dir();
+        let versions = Self::motion_installed_versions(&runtime_dir);
+        let all_exact = versions
+            .as_ref()
+            .map(|values| {
+                values
+                    .iter()
+                    .all(|version| version == MOTION_STUDIO_VERSION)
+            })
+            .unwrap_or(false);
+        let installed = Self::is_motion_studio_installed();
+        let now = chrono::Utc::now().to_rfc3339();
+        let status = if installed {
+            DependencyStatus::Ready
+        } else if versions.is_some() && !all_exact {
+            DependencyStatus::Incompatible
+        } else {
+            DependencyStatus::NotInstalled
+        };
+        let detail = if installed {
+            None
+        } else if versions.is_some() && !all_exact {
+            Some("Há pacotes MOTION em versões divergentes da versão gerenciada 1.1.1.".to_string())
+        } else if runtime_dir.exists() || browser_dir.exists() {
+            Some("A instalação gerenciada está incompleta; reinstale para validar pacotes, Skill e Chromium.".to_string())
+        } else {
+            None
+        };
+
+        DependencyInfo {
+            id: "motion-studio".into(),
+            name: "MOTION Studio".into(),
+            description:
+                "Motor local de renderização determinística, composição e QA de motion design"
+                    .into(),
+            category: "creative".into(),
+            status,
+            version: if installed {
+                Some(MOTION_STUDIO_VERSION.into())
+            } else {
+                None
+            },
+            latest_version: Some(MOTION_STUDIO_VERSION.into()),
+            origin: if runtime_dir.exists() {
+                DependencyOrigin::Managed
+            } else {
+                DependencyOrigin::Unknown
+            },
+            path: Some(runtime_dir.to_string_lossy().to_string()),
+            is_managed: true,
+            can_install: !installed,
+            can_update: installed || versions.is_some(),
+            can_remove: runtime_dir.exists() || browser_dir.exists(),
+            download_size_bytes: None,
+            installed_size_bytes: None,
+            last_checked_at: Some(now),
+            error_message: detail,
+        }
+    }
+
+    fn find_node_binary() -> AppResult<PathBuf> {
+        crate::engines::ExternalToolManager::find_executable("node").ok_or_else(|| {
+            AppError::Dependency(
+                "Node.js >=20 é obrigatório para instalar o MOTION Studio localmente.".into(),
+            )
+        })
+    }
+
+    /// Resolves the active Node runtime used to launch app-managed MOTION packages.
+    pub fn motion_node_binary() -> AppResult<PathBuf> {
+        Self::find_node_binary()
+    }
+
+    fn resolve_npm_cli(node_binary: &Path) -> AppResult<PathBuf> {
+        let mut candidates = Vec::new();
+        if let Some(parent) = node_binary.parent() {
+            candidates.push(parent.join("node_modules/npm/bin/npm-cli.js"));
+            candidates.push(parent.join("../lib/node_modules/npm/bin/npm-cli.js"));
+            candidates.push(parent.join("../lib/node_modules/npm/bin/npm-prefix.js"));
+        }
+
+        if let Some(path_value) = env::var_os("PATH") {
+            for directory in env::split_paths(&path_value) {
+                #[cfg(windows)]
+                let names = ["npm.cmd", "npm.exe", "npm"];
+                #[cfg(not(windows))]
+                let names = ["npm", "npm.cmd", "npm.exe"];
+                for name in names {
+                    let candidate = directory.join(name);
+                    if !candidate.is_file() {
+                        continue;
+                    }
+                    if let Ok(real) = fs::canonicalize(&candidate) {
+                        if real.extension().is_some_and(|extension| extension == "js") {
+                            candidates.push(real);
+                        }
+                    }
+                    candidates.push(directory.join("node_modules/npm/bin/npm-cli.js"));
+                }
+            }
+        }
+
+        candidates
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+            .ok_or_else(|| AppError::Dependency("Não foi possível localizar o npm-cli.js junto do Node.js; instale Node.js com npm.".into()))
+    }
+
+    fn emit_motion_progress(app: Option<&AppHandle>, phase: &str, percentage: f64, message: &str) {
+        if let Some(app) = app {
+            let _ = app.emit(
+                "dependency-install-progress",
+                DependencyInstallProgress {
+                    dependency_id: "motion-studio".into(),
+                    phase: phase.into(),
+                    bytes_downloaded: 0,
+                    total_bytes: None,
+                    percentage,
+                    message: message.into(),
+                },
+            );
+        }
+    }
+
+    async fn run_motion_command(
+        app: Option<&AppHandle>,
+        cancel: &Arc<AtomicBool>,
+        node_binary: &Path,
+        args: &[OsString],
+        cwd: &Path,
+        browser_dir: Option<&Path>,
+        phase: &str,
+        percentage: f64,
+        message: &str,
+    ) -> AppResult<String> {
+        if cancel.load(Ordering::SeqCst) {
+            return Err(AppError::Canceled);
+        }
+
+        let mut command = Command::new(node_binary);
+        command
+            .args(args)
+            .current_dir(cwd)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(browser_dir) = browser_dir {
+            command.env("PLAYWRIGHT_BROWSERS_PATH", browser_dir);
+        }
+        command.env("npm_config_global", "false");
+        crate::platform::ProcessManager::configure_command(&mut command);
+        let mut child = command.spawn().map_err(|error| {
+            AppError::Dependency(format!("Falha ao iniciar etapa MOTION ({phase}): {error}"))
+        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AppError::Dependency("Saída do processo MOTION indisponível.".into()))?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            AppError::Dependency("Erros do processo MOTION indisponíveis.".into())
+        })?;
+        let stdout_task = tokio::spawn(async move {
+            let mut reader = stdout;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).await.map(|_| bytes)
+        });
+        let stderr_task = tokio::spawn(async move {
+            let mut reader = stderr;
+            let mut bytes = Vec::new();
+            reader.read_to_end(&mut bytes).await.map(|_| bytes)
+        });
+
+        let status = loop {
+            if cancel.load(Ordering::SeqCst) {
+                let _ = crate::platform::ProcessManager::terminate_process_tree(&mut child).await;
+                stdout_task.abort();
+                stderr_task.abort();
+                return Err(AppError::Canceled);
+            }
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    Self::emit_motion_progress(app, phase, percentage, message);
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+                Err(error) => {
+                    let _ =
+                        crate::platform::ProcessManager::terminate_process_tree(&mut child).await;
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    return Err(AppError::Dependency(format!(
+                        "Falha ao monitorar processo MOTION: {error}"
+                    )));
+                }
+            }
+        };
+        let stdout = stdout_task
+            .await
+            .map_err(|error| {
+                AppError::Dependency(format!("Falha ao coletar saída MOTION: {error}"))
+            })?
+            .map_err(|error| AppError::Dependency(format!("Falha ao ler saída MOTION: {error}")))?;
+        let stderr = stderr_task
+            .await
+            .map_err(|error| {
+                AppError::Dependency(format!("Falha ao coletar erros MOTION: {error}"))
+            })?
+            .map_err(|error| AppError::Dependency(format!("Falha ao ler erros MOTION: {error}")))?;
+        let stdout = String::from_utf8_lossy(&stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&stderr).into_owned();
+        if !status.success() {
+            let details = if stderr.trim().is_empty() {
+                stdout.trim()
+            } else {
+                stderr.trim()
+            };
+            let tail = details
+                .lines()
+                .rev()
+                .take(12)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Err(AppError::Dependency(format!(
+                "Etapa MOTION falhou ({phase}, código {:?}): {tail}",
+                status.code()
+            )));
+        }
+        Ok(stdout)
+    }
+
+    fn ensure_managed_directory_parent(path: &Path, expected_parent: &Path) -> AppResult<()> {
+        let metadata = fs::symlink_metadata(path);
+        if let Ok(metadata) = metadata {
+            if metadata.file_type().is_symlink() || !metadata.is_dir() {
+                return Err(AppError::Dependency(format!(
+                    "Caminho gerenciado MOTION inválido: {:?}",
+                    path
+                )));
+            }
+            let actual_parent = path
+                .parent()
+                .and_then(|parent| fs::canonicalize(parent).ok());
+            let expected = fs::canonicalize(expected_parent).ok();
+            if actual_parent != expected {
+                return Err(AppError::Dependency(format!(
+                    "Caminho MOTION está fora do diretório gerenciado: {:?}",
+                    path
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn swap_managed_directory(
+        stage: &Path,
+        target: &Path,
+        root: &Path,
+    ) -> AppResult<Option<PathBuf>> {
+        let root_real = fs::canonicalize(root)?;
+        let stage_parent = stage
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok());
+        let target_parent = target
+            .parent()
+            .and_then(|parent| fs::canonicalize(parent).ok());
+        if stage_parent.as_ref() != Some(&root_real) || target_parent.as_ref() != Some(&root_real) {
+            return Err(AppError::Dependency(
+                "A instalação MOTION temporária não está no diretório gerenciado.".into(),
+            ));
+        }
+        Self::ensure_managed_directory_parent(target, root)?;
+        let backup = if target.exists() {
+            let backup_path = root.join(format!(".backup-{}", Uuid::new_v4()));
+            fs::rename(target, &backup_path)?;
+            Some(backup_path)
+        } else {
+            None
+        };
+        if let Err(error) = fs::rename(stage, target) {
+            if let Some(backup_path) = &backup {
+                let _ = fs::rename(backup_path, target);
+            }
+            return Err(AppError::Dependency(format!(
+                "Falha ao ativar instalação MOTION: {error}"
+            )));
+        }
+        Ok(backup)
+    }
+
+    fn rollback_managed_swap(target: &Path, backup: Option<&Path>) -> AppResult<()> {
+        if target.exists() {
+            fs::remove_dir_all(target)?;
+        }
+        if let Some(backup) = backup {
+            fs::rename(backup, target)?;
+        }
+        Ok(())
+    }
+
+    /// Installs MOTION Studio and its matching Playwright Chromium in isolated app-owned paths.
+    pub async fn install_motion_studio(
+        app: Option<&AppHandle>,
+        cancel: Arc<AtomicBool>,
+    ) -> AppResult<()> {
+        match Self::run_motion_install(app, cancel).await {
+            Ok(()) => {
+                Self::emit_motion_progress(
+                    app,
+                    "completed",
+                    100.0,
+                    "MOTION Studio 1.1.1 e Chromium gerenciado estão prontos.",
+                );
+                Ok(())
+            }
+            Err(error) => {
+                let phase = if matches!(error, AppError::Canceled) {
+                    "cancelled"
+                } else {
+                    "failed"
+                };
+                Self::emit_motion_progress(app, phase, 0.0, &error.to_string());
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_motion_install(app: Option<&AppHandle>, cancel: Arc<AtomicBool>) -> AppResult<()> {
+        let node_shim = Self::find_node_binary()?;
+        let runtime_root = crate::platform::PathManager::motion_runtime_root_dir();
+        let browser_root = crate::platform::PathManager::motion_browser_root_dir();
+        fs::create_dir_all(&runtime_root)?;
+        fs::create_dir_all(&browser_root)?;
+        let runtime_stage = runtime_root.join(format!("runtime-staging-{}", Uuid::new_v4()));
+        let browser_stage = browser_root.join(format!("browser-staging-{}", Uuid::new_v4()));
+        fs::create_dir(&runtime_stage)?;
+        fs::create_dir(&browser_stage)?;
+
+        let install_result: AppResult<()> = async {
+            Self::emit_motion_progress(app, "validating", 2.0, "Verificando Node.js e caminhos gerenciados...");
+            let resolved_node = Self::run_motion_command(
+                app,
+                &cancel,
+                &node_shim,
+                &[OsString::from("-p"), OsString::from("process.execPath")],
+                &runtime_stage,
+                None,
+                "validating",
+                3.0,
+                "Resolvendo o executável Node.js real por meio do runtime...",
+            )
+            .await?;
+            let node_binary = PathBuf::from(resolved_node.trim());
+            if !node_binary.is_file() {
+                return Err(AppError::Dependency("Node.js informou um caminho de executável que não existe.".into()));
+            }
+            let npm_cli = Self::resolve_npm_cli(&node_binary)?;
+            let node_version = Self::run_motion_command(
+                app,
+                &cancel,
+                &node_binary,
+                &[OsString::from("--version")],
+                &runtime_stage,
+                None,
+                "validating",
+                5.0,
+                "Validando a versão de Node.js exigida pelo MOTION (>=20)...",
+            )
+            .await?;
+            let major = node_version
+                .trim()
+                .trim_start_matches('v')
+                .split('.')
+                .next()
+                .and_then(|value| value.parse::<u32>().ok())
+                .ok_or_else(|| AppError::Dependency("Não foi possível ler a versão do Node.js.".into()))?;
+            if major < 20 {
+                return Err(AppError::Dependency(format!("Node.js >=20 é obrigatório (encontrado {}).", node_version.trim())));
+            }
+
+            let mut npm_args = vec![
+                npm_cli.as_os_str().to_owned(),
+            ];
+            npm_args.extend(Self::motion_npm_install_args(&runtime_stage));
+            Self::run_motion_command(
+                app,
+                &cancel,
+                &node_binary,
+                &npm_args,
+                &runtime_stage,
+                None,
+                "downloading",
+                15.0,
+                "Baixando os quatro pacotes oficiais MOTION 1.1.1 com versões exatas e scripts desativados...",
+            )
+            .await?;
+
+            let expected_versions = Self::motion_installed_versions(&runtime_stage)
+                .ok_or_else(|| AppError::Dependency("A instalação npm não gravou os metadados dos pacotes MOTION.".into()))?;
+            if expected_versions.iter().any(|version| version != MOTION_STUDIO_VERSION) {
+                return Err(AppError::Dependency(format!("Versões npm divergentes; esperado MOTION {MOTION_STUDIO_VERSION}: {expected_versions:?}")));
+            }
+
+            let playwright_cli = runtime_stage.join("node_modules/playwright-core/cli.js");
+            if !playwright_cli.is_file() {
+                return Err(AppError::Dependency("O pacote MOTION não forneceu o Playwright CLI esperado.".into()));
+            }
+            Self::run_motion_command(
+                app,
+                &cancel,
+                &node_binary,
+                &[playwright_cli.as_os_str().to_owned(), OsString::from("install"), OsString::from("chromium")],
+                &runtime_stage,
+                Some(&browser_stage),
+                "downloading",
+                55.0,
+                "Instalando o Chromium correspondente à versão de Playwright do runtime local...",
+            )
+            .await?;
+
+            let installer = runtime_stage.join("node_modules/@technomanceer/motion-studio/bin/motion-studio.mjs");
+            let init_args = Self::motion_studio_init_args();
+            let mut installer_args = vec![installer.as_os_str().to_owned()];
+            installer_args.extend(init_args.into_iter().map(OsString::from));
+            Self::run_motion_command(
+                app,
+                &cancel,
+                &node_binary,
+                &installer_args,
+                &runtime_stage,
+                Some(&browser_stage),
+                "installing",
+                78.0,
+                "Instalando somente o perfil oficial interactive, incluindo explainer-motion, no workspace isolado...",
+            )
+            .await?;
+
+            let cli = runtime_stage.join("node_modules/@technomanceer/motion-cli/bin/motion.mjs");
+            let version = Self::run_motion_command(
+                app,
+                &cancel,
+                &node_binary,
+                &[cli.as_os_str().to_owned(), OsString::from("--version")],
+                &runtime_stage,
+                Some(&browser_stage),
+                "validating",
+                90.0,
+                "Validando a versão instalada do MOTION CLI...",
+            )
+            .await?;
+            if !version.contains(MOTION_STUDIO_VERSION) {
+                return Err(AppError::Dependency(format!("O MOTION CLI respondeu uma versão inesperada: {}", version.trim())));
+            }
+
+            let skill = runtime_stage.join(".agents/skills/explainer-motion/SKILL.md");
+            let manifest_path = runtime_stage.join(".motion/install.json");
+            if !skill.is_file() || !manifest_path.is_file() || !Self::motion_browser_ready(&browser_stage) {
+                return Err(AppError::Dependency("A validação do MOTION falhou: Skill explainer-motion, manifesto ou Chromium ausente.".into()));
+            }
+            Self::emit_motion_progress(app, "validating", 95.0, "Pacotes, Skill e Chromium validados; ativando os diretórios locais...");
+
+            let runtime_dir = crate::platform::PathManager::motion_runtime_dir();
+            let browser_dir = crate::platform::PathManager::motion_browser_dir();
+            let runtime_backup = Self::swap_managed_directory(&runtime_stage, &runtime_dir, &runtime_root)?;
+            match Self::swap_managed_directory(&browser_stage, &browser_dir, &browser_root) {
+                Ok(browser_backup) => {
+                    if let Some(backup) = runtime_backup {
+                        let _ = fs::remove_dir_all(backup);
+                    }
+                    if let Some(backup) = browser_backup {
+                        let _ = fs::remove_dir_all(backup);
+                    }
+                }
+                Err(error) => {
+                    let rollback = Self::rollback_managed_swap(&runtime_dir, runtime_backup.as_deref());
+                    if let Err(rollback_error) = rollback {
+                        return Err(AppError::Dependency(format!("{error}; também falhou a restauração do runtime anterior: {rollback_error}")));
+                    }
+                    return Err(error);
+                }
+            }
+
+            if !Self::is_motion_studio_installed() {
+                return Err(AppError::Dependency("A verificação final da instalação gerenciada MOTION falhou.".into()));
+            }
+            Ok(())
+        }
+        .await;
+
+        if install_result.is_err() {
+            let _ = fs::remove_dir_all(&runtime_stage);
+            let _ = fs::remove_dir_all(&browser_stage);
+        }
+        install_result
     }
 
     /// Checks write permissions in a directory by creating and deleting a temporary file.
@@ -72,7 +678,9 @@ impl DependencyManager {
         let wv_info = crate::platform::PlatformSystem::get_webview_info();
 
         let dependencies = Self::check_all_dependencies(db).await;
-        let app_data = crate::platform::PathManager::app_root_dir().to_string_lossy().to_string();
+        let app_data = crate::platform::PathManager::app_root_dir()
+            .to_string_lossy()
+            .to_string();
 
         let wv_ver_str = wv_info.version.unwrap_or_else(|| "Embedded".to_string());
 
@@ -92,12 +700,33 @@ impl DependencyManager {
 
     /// Checks the status of all dependencies.
     pub async fn check_all_dependencies(db: Option<&Db>) -> Vec<DependencyInfo> {
-        let ffmpeg = Self::inspect_tool("ffmpeg", "FFmpeg Multimídia", "Conversão, compressão e recorte de áudio e vídeo", "audio_video").await;
-        let ffprobe = Self::inspect_tool("ffprobe", "ffprobe Inspector", "Inspeção técnica de metadados, codecs e durações de mídia", "audio_video").await;
-        let ytdlp = Self::inspect_tool("yt-dlp", "yt-dlp Downloader", "Motor de download de fontes permitidas sem quebra de DRM", "download").await;
+        let ffmpeg = Self::inspect_tool(
+            "ffmpeg",
+            "FFmpeg Multimídia",
+            "Conversão, compressão e recorte de áudio e vídeo",
+            "audio_video",
+        )
+        .await;
+        let ffprobe = Self::inspect_tool(
+            "ffprobe",
+            "ffprobe Inspector",
+            "Inspeção técnica de metadados, codecs e durações de mídia",
+            "audio_video",
+        )
+        .await;
+        let ytdlp = Self::inspect_tool(
+            "yt-dlp",
+            "yt-dlp Downloader",
+            "Motor de download de fontes permitidas sem quebra de DRM",
+            "download",
+        )
+        .await;
         let libreoffice = Self::inspect_libreoffice(db).await;
         let wv_info = crate::platform::PlatformSystem::get_webview_info();
-        let webview_desc = format!("Ambiente de renderização visual da interface de usuário ({})", wv_info.backend);
+        let webview_desc = format!(
+            "Ambiente de renderização visual da interface de usuário ({})",
+            wv_info.backend
+        );
         let webview2 = DependencyInfo {
             id: "webview2".to_string(),
             name: format!("{} Runtime", wv_info.backend),
@@ -118,7 +747,8 @@ impl DependencyManager {
             error_message: None,
         };
 
-        vec![ffmpeg, ffprobe, ytdlp, libreoffice, webview2]
+        let motion_studio = Self::inspect_motion_studio().await;
+        vec![ffmpeg, ffprobe, ytdlp, libreoffice, webview2, motion_studio]
     }
 
     /// Inspects an external tool using find_executable with origin classification and version checking.
@@ -158,7 +788,11 @@ impl DependencyManager {
 
         if let Some(path) = found_path {
             // Verify tool functionality with controlled command
-            let arg = if binary_name == "yt-dlp" { "--version" } else { "-version" };
+            let arg = if binary_name == "yt-dlp" {
+                "--version"
+            } else {
+                "-version"
+            };
             let mut cmd = Command::new(&path);
             cmd.arg(arg);
             crate::platform::ProcessManager::configure_command(&mut cmd);
@@ -170,7 +804,11 @@ impl DependencyManager {
                     let ver = if binary_name == "yt-dlp" {
                         first_line
                     } else {
-                        first_line.split_whitespace().nth(2).unwrap_or(&first_line).to_string()
+                        first_line
+                            .split_whitespace()
+                            .nth(2)
+                            .unwrap_or(&first_line)
+                            .to_string()
                     };
 
                     let file_size = fs::metadata(&path).map(|m| m.len()).ok();
@@ -212,7 +850,10 @@ impl DependencyManager {
                     download_size_bytes: None,
                     installed_size_bytes: None,
                     last_checked_at: Some(now),
-                    error_message: Some(format!("O executável retornou código de erro: {}", output.status)),
+                    error_message: Some(format!(
+                        "O executável retornou código de erro: {}",
+                        output.status
+                    )),
                 },
                 Ok(Err(e)) => DependencyInfo {
                     id: binary_name.to_string(),
@@ -250,14 +891,16 @@ impl DependencyManager {
                     download_size_bytes: None,
                     installed_size_bytes: None,
                     last_checked_at: Some(now),
-                    error_message: Some("A verificação excedeu o tempo limite de 4 segundos.".to_string()),
+                    error_message: Some(
+                        "A verificação excedeu o tempo limite de 4 segundos.".to_string(),
+                    ),
                 },
             }
         } else {
             // Not installed
             let dl_size = match binary_name {
                 "ffmpeg" | "ffprobe" => Some(35 * 1024 * 1024), // ~35 MB zip
-                "yt-dlp" => Some(18 * 1024 * 1024),            // ~18 MB exe
+                "yt-dlp" => Some(18 * 1024 * 1024),             // ~18 MB exe
                 _ => None,
             };
 
@@ -295,7 +938,9 @@ impl DependencyManager {
                     let mut cmd = Command::new(&p);
                     cmd.arg("--version");
                     crate::platform::ProcessManager::configure_command(&mut cmd);
-                    if let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(3), cmd.output()).await {
+                    if let Ok(Ok(output)) =
+                        tokio::time::timeout(Duration::from_secs(3), cmd.output()).await
+                    {
                         if output.status.success() {
                             let ver = String::from_utf8_lossy(&output.stdout).trim().to_string();
                             return DependencyInfo {
@@ -329,7 +974,9 @@ impl DependencyManager {
             DependencyInfo {
                 id: "libreoffice".to_string(),
                 name: "LibreOffice Headless".to_string(),
-                description: "Necessário para conversões fiéis de documentos do Word (.docx) para PDF".to_string(),
+                description:
+                    "Necessário para conversões fiéis de documentos do Word (.docx) para PDF"
+                        .to_string(),
                 category: "documents".to_string(),
                 status: DependencyStatus::Ready,
                 version: status.version,
@@ -388,13 +1035,14 @@ impl DependencyManager {
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(180))
             .build()
-            .map_err(|e| AppError::Dependency(format!("Erro ao inicializar cliente HTTP: {}", e)))?;
+            .map_err(|e| {
+                AppError::Dependency(format!("Erro ao inicializar cliente HTTP: {}", e))
+            })?;
 
-        let res = client
-            .get(url)
-            .send()
-            .await
-            .map_err(|e| AppError::Dependency(format!("Falha na conexão de download: {}", e)))?;
+        let res =
+            client.get(url).send().await.map_err(|e| {
+                AppError::Dependency(format!("Falha na conexão de download: {}", e))
+            })?;
 
         if !res.status().is_success() {
             return Err(AppError::Dependency(format!(
@@ -487,10 +1135,14 @@ impl DependencyManager {
     }
 
     /// Safely extracts FFmpeg and ffprobe executables from an archive with Zip-Slip protection.
-    pub fn extract_ffmpeg_safe(zip_path: &Path, target_dir: &Path) -> AppResult<(PathBuf, PathBuf)> {
+    pub fn extract_ffmpeg_safe(
+        zip_path: &Path,
+        target_dir: &Path,
+    ) -> AppResult<(PathBuf, PathBuf)> {
         let file = File::open(zip_path)?;
-        let mut archive = zip::ZipArchive::new(file)
-            .map_err(|e| AppError::Dependency(format!("Arquivo ZIP corrompido ou inválido: {}", e)))?;
+        let mut archive = zip::ZipArchive::new(file).map_err(|e| {
+            AppError::Dependency(format!("Arquivo ZIP corrompido ou inválido: {}", e))
+        })?;
 
         let mut ffmpeg_dest = None;
         let mut ffprobe_dest = None;
@@ -514,12 +1166,20 @@ impl DependencyManager {
                 if let Some(file_name) = enclosed.file_name() {
                     let name_lower = file_name.to_string_lossy().to_lowercase();
                     if name_lower == "ffmpeg.exe" || name_lower == "ffmpeg" {
-                        let out_path = target_dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
+                        let out_path = target_dir.join(if cfg!(windows) {
+                            "ffmpeg.exe"
+                        } else {
+                            "ffmpeg"
+                        });
                         let mut out_file = File::create(&out_path)?;
                         std::io::copy(&mut entry, &mut out_file)?;
                         ffmpeg_dest = Some(out_path);
                     } else if name_lower == "ffprobe.exe" || name_lower == "ffprobe" {
-                        let out_path = target_dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+                        let out_path = target_dir.join(if cfg!(windows) {
+                            "ffprobe.exe"
+                        } else {
+                            "ffprobe"
+                        });
                         let mut out_file = File::create(&out_path)?;
                         std::io::copy(&mut entry, &mut out_file)?;
                         ffprobe_dest = Some(out_path);
@@ -531,7 +1191,8 @@ impl DependencyManager {
         match (ffmpeg_dest, ffprobe_dest) {
             (Some(f), Some(p)) => Ok((f, p)),
             _ => Err(AppError::Dependency(
-                "O pacote compactado não continha os executáveis esperados (ffmpeg e ffprobe).".into(),
+                "O pacote compactado não continha os executáveis esperados (ffmpeg e ffprobe)."
+                    .into(),
             )),
         }
     }
@@ -562,7 +1223,8 @@ impl DependencyManager {
                     bytes_downloaded: 0,
                     total_bytes: Some(35 * 1024 * 1024),
                     percentage: 0.0,
-                    message: "Iniciando download do FFmpeg e ffprobe de distribuidor oficial...".to_string(),
+                    message: "Iniciando download do FFmpeg e ffprobe de distribuidor oficial..."
+                        .to_string(),
                 },
             );
         }
@@ -619,31 +1281,32 @@ impl DependencyManager {
         let staging_dir = temp_dir.join("staging");
         fs::create_dir_all(&staging_dir)?;
 
-        let (staged_ffmpeg, staged_ffprobe) = match Self::extract_ffmpeg_safe(&zip_file, &staging_dir) {
-            Ok(res) => res,
-            Err(e) => {
-                let _ = fs::remove_dir_all(&temp_dir);
-                if let Some(database) = db {
-                    let _ = database.insert_error_log(&crate::domain::ErrorLogEntry {
-                        id: Uuid::new_v4().to_string(),
-                        created_at: chrono::Utc::now().to_rfc3339(),
-                        severity: "CRITICAL".to_string(),
-                        source: "dependency_manager".to_string(),
-                        module: "audio_video".to_string(),
-                        operation: "extract_ffmpeg".to_string(),
-                        task_id: None,
-                        error_code: "DEPENDENCY_INSTALL_FAILED".to_string(),
-                        user_message: "Falha na extração segura do pacote FFmpeg.".to_string(),
-                        technical_details: Some(e.to_string()),
-                        sanitized_stack: None,
-                        status: "UNRESOLVED".to_string(),
-                        app_version: "0.1.0".to_string(),
-                        resolved_at: None,
-                    });
+        let (staged_ffmpeg, staged_ffprobe) =
+            match Self::extract_ffmpeg_safe(&zip_file, &staging_dir) {
+                Ok(res) => res,
+                Err(e) => {
+                    let _ = fs::remove_dir_all(&temp_dir);
+                    if let Some(database) = db {
+                        let _ = database.insert_error_log(&crate::domain::ErrorLogEntry {
+                            id: Uuid::new_v4().to_string(),
+                            created_at: chrono::Utc::now().to_rfc3339(),
+                            severity: "CRITICAL".to_string(),
+                            source: "dependency_manager".to_string(),
+                            module: "audio_video".to_string(),
+                            operation: "extract_ffmpeg".to_string(),
+                            task_id: None,
+                            error_code: "DEPENDENCY_INSTALL_FAILED".to_string(),
+                            user_message: "Falha na extração segura do pacote FFmpeg.".to_string(),
+                            technical_details: Some(e.to_string()),
+                            sanitized_stack: None,
+                            status: "UNRESOLVED".to_string(),
+                            app_version: "0.1.0".to_string(),
+                            resolved_at: None,
+                        });
+                    }
+                    return Err(e);
                 }
-                return Err(e);
-            }
-        };
+            };
 
         // Validation Phase: test executions
         if let Some(app) = app_handle {
@@ -693,7 +1356,9 @@ impl DependencyManager {
                     operation: "validate_ffmpeg".to_string(),
                     task_id: None,
                     error_code: "DEPENDENCY_VALIDATION_FAILED".to_string(),
-                    user_message: "Os binários do FFmpeg baixados falharam no teste de execução do Windows.".to_string(),
+                    user_message:
+                        "Os binários do FFmpeg baixados falharam no teste de execução do Windows."
+                            .to_string(),
                     technical_details: Some("Command -version failed or timed out".to_string()),
                     sanitized_stack: None,
                     status: "UNRESOLVED".to_string(),
@@ -738,7 +1403,11 @@ impl DependencyManager {
         db: Option<&Db>,
     ) -> AppResult<()> {
         let managed_dir = Self::get_managed_binaries_dir();
-        let target_exe = managed_dir.join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" });
+        let target_exe = managed_dir.join(if cfg!(windows) {
+            "yt-dlp.exe"
+        } else {
+            "yt-dlp"
+        });
         let temp_dir = env::temp_dir().join(format!("arce_ytdlp_install_{}", Uuid::new_v4()));
         fs::create_dir_all(&temp_dir)?;
 
@@ -785,7 +1454,8 @@ impl DependencyManager {
                     operation: "install_ytdlp".to_string(),
                     task_id: None,
                     error_code: "DEPENDENCY_DOWNLOAD_FAILED".to_string(),
-                    user_message: "Não foi possível baixar o motor de downloads yt-dlp.".to_string(),
+                    user_message: "Não foi possível baixar o motor de downloads yt-dlp."
+                        .to_string(),
                     technical_details: Some(e.to_string()),
                     sanitized_stack: None,
                     status: "UNRESOLVED".to_string(),
@@ -835,7 +1505,8 @@ impl DependencyManager {
                     operation: "validate_ytdlp".to_string(),
                     task_id: None,
                     error_code: "DEPENDENCY_VALIDATION_FAILED".to_string(),
-                    user_message: "O executável do yt-dlp baixado falhou no teste funcional.".to_string(),
+                    user_message: "O executável do yt-dlp baixado falhou no teste funcional."
+                        .to_string(),
                     technical_details: Some("Command --version failed or timed out".to_string()),
                     sanitized_stack: None,
                     status: "UNRESOLVED".to_string(),
@@ -844,12 +1515,17 @@ impl DependencyManager {
                 });
             }
             return Err(AppError::Dependency(
-                "O binário do yt-dlp baixado não respondeu adequadamente ao teste de versão.".into(),
+                "O binário do yt-dlp baixado não respondeu adequadamente ao teste de versão."
+                    .into(),
             ));
         }
 
         // Atomic swap with rollback
-        let backup_exe = managed_dir.join(if cfg!(windows) { "yt-dlp.exe.old" } else { "yt-dlp.old" });
+        let backup_exe = managed_dir.join(if cfg!(windows) {
+            "yt-dlp.exe.old"
+        } else {
+            "yt-dlp.old"
+        });
         if target_exe.is_file() {
             let _ = fs::rename(&target_exe, &backup_exe);
         }
@@ -895,9 +1571,18 @@ impl DependencyManager {
         let managed_dir = Self::get_managed_binaries_dir();
 
         match dependency_id {
+            "motion-studio" => Self::remove_motion_studio(),
             "ffmpeg" | "ffprobe" => {
-                let f1 = managed_dir.join(if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" });
-                let f2 = managed_dir.join(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" });
+                let f1 = managed_dir.join(if cfg!(windows) {
+                    "ffmpeg.exe"
+                } else {
+                    "ffmpeg"
+                });
+                let f2 = managed_dir.join(if cfg!(windows) {
+                    "ffprobe.exe"
+                } else {
+                    "ffprobe"
+                });
                 if f1.is_file() {
                     fs::remove_file(&f1)?;
                 }
@@ -907,7 +1592,11 @@ impl DependencyManager {
                 Ok(())
             }
             "yt-dlp" => {
-                let y = managed_dir.join(if cfg!(windows) { "yt-dlp.exe" } else { "yt-dlp" });
+                let y = managed_dir.join(if cfg!(windows) {
+                    "yt-dlp.exe"
+                } else {
+                    "yt-dlp"
+                });
                 if y.is_file() {
                     fs::remove_file(&y)?;
                 }
@@ -920,16 +1609,56 @@ impl DependencyManager {
         }
     }
 
+    fn remove_managed_directory(path: &Path, expected_parent: &Path) -> AppResult<()> {
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(AppError::Dependency(format!(
+                "Recusa de remover caminho MOTION que não é diretório gerenciado: {:?}",
+                path
+            )));
+        }
+        let real_path = fs::canonicalize(path)?;
+        let real_parent = real_path.parent();
+        let expected = fs::canonicalize(expected_parent)?;
+        if real_parent != Some(expected.as_path()) {
+            return Err(AppError::Dependency(format!(
+                "Recusa de remover caminho fora do diretório MOTION gerenciado: {:?}",
+                path
+            )));
+        }
+        fs::remove_dir_all(path)?;
+        Ok(())
+    }
+
+    fn remove_motion_studio() -> AppResult<()> {
+        let runtime_root = crate::platform::PathManager::motion_runtime_root_dir();
+        let browser_root = crate::platform::PathManager::motion_browser_root_dir();
+        Self::remove_managed_directory(
+            &crate::platform::PathManager::motion_runtime_dir(),
+            &runtime_root,
+        )?;
+        Self::remove_managed_directory(
+            &crate::platform::PathManager::motion_browser_dir(),
+            &browser_root,
+        )?;
+        Ok(())
+    }
+
     /// Reads first-run setup state from SQLite preferences.
     pub fn get_first_run_status(db: &Db) -> AppResult<FirstRunStatus> {
         let pref = db.get_preference("first_run_status")?;
         let is_completed = pref.as_deref() == Some("completed");
         let is_dismissed = pref.as_deref() == Some("dismissed");
 
-        // Essential tools: check if ffmpeg and yt-dlp are available
+        // Essential tools include the local MOTION renderer required by Creative Studio.
         let ffmpeg_found = crate::engines::ExternalToolManager::find_executable("ffmpeg").is_some();
         let ytdlp_found = crate::engines::ExternalToolManager::find_executable("yt-dlp").is_some();
-        let all_ready = ffmpeg_found && ytdlp_found;
+        let motion_found = Self::is_motion_studio_installed();
+        let all_ready = ffmpeg_found && ytdlp_found && motion_found;
 
         let is_first_run = pref.is_none();
 
@@ -967,7 +1696,8 @@ impl DependencyManager {
                 Ok(())
             }
             _ => Err(AppError::Dependency(
-                "O executável selecionado não respondeu como uma instalação válida do LibreOffice.".into(),
+                "O executável selecionado não respondeu como uma instalação válida do LibreOffice."
+                    .into(),
             )),
         }
     }

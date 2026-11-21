@@ -1,4 +1,4 @@
-use crate::engines::agents::types::{find_agent_binary, AgentAuthStatus, AgentInfo, AgentModel};
+use crate::engines::agents::types::{AgentAuthStatus, AgentInfo, AgentModel, find_agent_binary};
 use crate::error::{AppError, AppResult};
 use crate::platform::processes::ProcessManager;
 use std::path::PathBuf;
@@ -10,10 +10,10 @@ pub struct AntigravityDriver;
 
 impl AntigravityDriver {
     pub fn find_binary() -> Option<PathBuf> {
-        find_agent_binary("agy", &[
-            ".local/bin/agy",
-            "AppData/Local/Programs/agy/agy.exe",
-        ])
+        find_agent_binary(
+            "agy",
+            &[".local/bin/agy", "AppData/Local/Programs/agy/agy.exe"],
+        )
     }
 
     pub async fn detect() -> AgentInfo {
@@ -44,11 +44,23 @@ impl AntigravityDriver {
         let mut auth_status = AgentAuthStatus::Unauthenticated;
         let mut account_info = None;
 
-        if let Ok(Ok(out)) = tokio::time::timeout(tokio::time::Duration::from_secs(3), models_cmd.output()).await {
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(tokio::time::Duration::from_secs(3), models_cmd.output()).await
+        {
             let stdout_str = String::from_utf8_lossy(&out.stdout);
             for line in stdout_str.lines() {
                 let trimmed = line.trim();
-                if trimmed.starts_with('⠋') || trimmed.starts_with('⠙') || trimmed.starts_with('⠹') || trimmed.starts_with('⠸') || trimmed.starts_with('⠼') || trimmed.starts_with('⠴') || trimmed.starts_with('⠦') || trimmed.starts_with('⠧') || trimmed.starts_with('⠇') || trimmed.starts_with('⠏') {
+                if trimmed.starts_with('⠋')
+                    || trimmed.starts_with('⠙')
+                    || trimmed.starts_with('⠹')
+                    || trimmed.starts_with('⠸')
+                    || trimmed.starts_with('⠼')
+                    || trimmed.starts_with('⠴')
+                    || trimmed.starts_with('⠦')
+                    || trimmed.starts_with('⠧')
+                    || trimmed.starts_with('⠇')
+                    || trimmed.starts_with('⠏')
+                {
                     continue;
                 }
                 let parts: Vec<&str> = trimmed.split_whitespace().collect();
@@ -59,7 +71,9 @@ impl AntigravityDriver {
                         available_models.push(AgentModel {
                             id: id.to_string(),
                             name,
-                            description: Some("Disponível via assinatura Google Antigravity".into()),
+                            description: Some(
+                                "Disponível via assinatura Google Antigravity".into(),
+                            ),
                         });
                     }
                 }
@@ -81,12 +95,16 @@ impl AntigravityDriver {
                 AgentModel {
                     id: "claude-sonnet-4-6".into(),
                     name: "Claude Sonnet 4.6 (Thinking)".into(),
-                    description: Some("Direção criativa detalhada e raciocínio visual apurado".into()),
+                    description: Some(
+                        "Direção criativa detalhada e raciocínio visual apurado".into(),
+                    ),
                 },
                 AgentModel {
                     id: "claude-opus-4-6-thinking".into(),
                     name: "Claude Opus 4.6 (Thinking)".into(),
-                    description: Some("Capacidade máxima de concepção de campanhas e narrativa".into()),
+                    description: Some(
+                        "Capacidade máxima de concepção de campanhas e narrativa".into(),
+                    ),
                 },
             ];
         }
@@ -119,8 +137,9 @@ impl AntigravityDriver {
         system_instruction: Option<&str>,
         image_paths: &[String],
     ) -> AppResult<String> {
-        let bin = Self::find_binary()
-            .ok_or_else(|| AppError::Internal("Binário do Google Antigravity (agy) não encontrado".into()))?;
+        let bin = Self::find_binary().ok_or_else(|| {
+            AppError::Internal("Binário do Google Antigravity (agy) não encontrado".into())
+        })?;
 
         let mut full_prompt = String::new();
         if let Some(sys) = system_instruction {
@@ -150,11 +169,13 @@ impl AntigravityDriver {
         cmd.stderr(Stdio::piped());
         ProcessManager::configure_command(&mut cmd);
 
-        let mut child = cmd.spawn()
-            .map_err(|e| AppError::Internal(format!("Falha ao iniciar processo do Antigravity: {}", e)))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            AppError::Internal(format!("Falha ao iniciar processo do Antigravity: {}", e))
+        })?;
 
-        let stdout = child.stdout.take()
-            .ok_or_else(|| AppError::Internal("Não foi possível capturar stdout do Antigravity".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            AppError::Internal("Não foi possível capturar stdout do Antigravity".into())
+        })?;
 
         let mut reader = BufReader::new(stdout).lines();
         let mut output_lines = Vec::new();
@@ -163,7 +184,9 @@ impl AntigravityDriver {
             output_lines.push(line);
         }
 
-        let status = child.wait().await
+        let status = child
+            .wait()
+            .await
             .map_err(|e| AppError::Internal(format!("Falha ao aguardar Antigravity: {}", e)))?;
 
         if !status.success() && output_lines.is_empty() {
@@ -172,7 +195,9 @@ impl AntigravityDriver {
 
         let result = output_lines.join("\n").trim().to_string();
         if result.is_empty() {
-            return Err(AppError::Internal("Antigravity retornou texto vazio".into()));
+            return Err(AppError::Internal(
+                "Antigravity retornou texto vazio".into(),
+            ));
         }
 
         Ok(result)

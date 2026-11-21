@@ -39,7 +39,9 @@ pub async fn open_path_in_explorer(app: tauri::AppHandle, path: String) -> Resul
     if !p.exists() {
         if let Some(parent) = p.parent() {
             if parent.exists() {
-                let _ = app.opener().open_path(parent.to_str().unwrap_or(""), None::<&str>);
+                let _ = app
+                    .opener()
+                    .open_path(parent.to_str().unwrap_or(""), None::<&str>);
                 return Ok(());
             }
         }

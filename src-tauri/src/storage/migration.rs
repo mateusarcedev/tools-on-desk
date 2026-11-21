@@ -1,6 +1,4 @@
-use crate::domain::{
-    MigrationManifest, MigrationProgressEvent, MigrationStatus, MigrationStep,
-};
+use crate::domain::{MigrationManifest, MigrationProgressEvent, MigrationStatus, MigrationStep};
 use crate::error::{AppError, AppResult};
 use crate::storage::Db;
 use crate::utils::{PathManager, SecureVault};
@@ -53,23 +51,35 @@ impl MigrationManager {
         // 1. Check if target database already exists and has migration flag
         if target_db_file.exists() {
             if let Ok(conn) = Connection::open(&target_db_file) {
-                let mut stmt = conn.prepare("SELECT value FROM preferences WHERE key = 'migration_version'")?;
+                let mut stmt =
+                    conn.prepare("SELECT value FROM preferences WHERE key = 'migration_version'")?;
                 let mut rows = stmt.query([])?;
                 if let Ok(Some(row)) = rows.next() {
                     let version: String = row.get(0)?;
                     if version == "m07_v1" {
                         // Already migrated! Count records in target DB
-                        let projects: usize = conn.query_row("SELECT COUNT(*) FROM creative_projects", [], |r| r.get(0)).unwrap_or(0);
-                        let assets: usize = conn.query_row("SELECT COUNT(*) FROM creative_assets", [], |r| r.get(0)).unwrap_or(0);
-                        let tasks: usize = conn.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0)).unwrap_or(0);
-                        let history: usize = conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0)).unwrap_or(0);
-                        let errors: usize = conn.query_row("SELECT COUNT(*) FROM error_logs", [], |r| r.get(0)).unwrap_or(0);
+                        let projects: usize = conn
+                            .query_row("SELECT COUNT(*) FROM creative_projects", [], |r| r.get(0))
+                            .unwrap_or(0);
+                        let assets: usize = conn
+                            .query_row("SELECT COUNT(*) FROM creative_assets", [], |r| r.get(0))
+                            .unwrap_or(0);
+                        let tasks: usize = conn
+                            .query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))
+                            .unwrap_or(0);
+                        let history: usize = conn
+                            .query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))
+                            .unwrap_or(0);
+                        let errors: usize = conn
+                            .query_row("SELECT COUNT(*) FROM error_logs", [], |r| r.get(0))
+                            .unwrap_or(0);
 
                         return Ok(MigrationStatus {
                             has_legacy_data: has_legacy,
                             is_migrated: true,
                             current_step: MigrationStep::Completed,
-                            message: "Migração para ToolsOnDesk concluída e validada com sucesso.".into(),
+                            message: "Migração para ToolsOnDesk concluída e validada com sucesso."
+                                .into(),
                             progress_percent: 100.0,
                             backup_manifest_path: None,
                             preserved_projects_count: projects,
@@ -113,12 +123,24 @@ impl MigrationManager {
         let mut errors = 0;
 
         if legacy_db.exists() {
-            if let Ok(conn) = Connection::open_with_flags(&legacy_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
-                projects = conn.query_row("SELECT COUNT(*) FROM creative_projects", [], |r| r.get(0)).unwrap_or(0);
-                assets = conn.query_row("SELECT COUNT(*) FROM creative_assets", [], |r| r.get(0)).unwrap_or(0);
-                tasks = conn.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0)).unwrap_or(0);
-                history = conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0)).unwrap_or(0);
-                errors = conn.query_row("SELECT COUNT(*) FROM error_logs", [], |r| r.get(0)).unwrap_or(0);
+            if let Ok(conn) =
+                Connection::open_with_flags(&legacy_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            {
+                projects = conn
+                    .query_row("SELECT COUNT(*) FROM creative_projects", [], |r| r.get(0))
+                    .unwrap_or(0);
+                assets = conn
+                    .query_row("SELECT COUNT(*) FROM creative_assets", [], |r| r.get(0))
+                    .unwrap_or(0);
+                tasks = conn
+                    .query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get(0))
+                    .unwrap_or(0);
+                history = conn
+                    .query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0))
+                    .unwrap_or(0);
+                errors = conn
+                    .query_row("SELECT COUNT(*) FROM error_logs", [], |r| r.get(0))
+                    .unwrap_or(0);
             }
         }
 
@@ -148,25 +170,60 @@ impl MigrationManager {
         // ---------------------------------------------------------------------
         // STEP 1: DISCOVERY
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::Discovery, "Descoberta", "Detectando dados legados do Arce Tools...", 10.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::Discovery,
+            "Descoberta",
+            "Detectando dados legados do Arce Tools...",
+            10.0,
+        );
         let mut legacy_paths = Vec::new();
-        if legacy_db.exists() { legacy_paths.push(legacy_db.to_string_lossy().to_string()); }
-        if legacy_vault.exists() { legacy_paths.push(legacy_vault.to_string_lossy().to_string()); }
-        if PathManager::legacy_binaries_dir().exists() { legacy_paths.push(PathManager::legacy_binaries_dir().to_string_lossy().to_string()); }
-        if PathManager::legacy_workspace_dir().exists() { legacy_paths.push(PathManager::legacy_workspace_dir().to_string_lossy().to_string()); }
+        if legacy_db.exists() {
+            legacy_paths.push(legacy_db.to_string_lossy().to_string());
+        }
+        if legacy_vault.exists() {
+            legacy_paths.push(legacy_vault.to_string_lossy().to_string());
+        }
+        if PathManager::legacy_binaries_dir().exists() {
+            legacy_paths.push(
+                PathManager::legacy_binaries_dir()
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
+        if PathManager::legacy_workspace_dir().exists() {
+            legacy_paths.push(
+                PathManager::legacy_workspace_dir()
+                    .to_string_lossy()
+                    .to_string(),
+            );
+        }
 
         // ---------------------------------------------------------------------
         // STEP 2: PREFLIGHT
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::Preflight, "Verificação Prévia", "Validando permissões e espaço em disco...", 20.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::Preflight,
+            "Verificação Prévia",
+            "Validando permissões e espaço em disco...",
+            20.0,
+        );
         PathManager::ensure_all_dirs()?;
 
         // ---------------------------------------------------------------------
         // STEP 3: BACKUP (Transactionally using SQLite Backup API)
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::Backup, "Backup de Segurança", "Criando snapshot transacional do banco de dados...", 30.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::Backup,
+            "Backup de Segurança",
+            "Criando snapshot transacional do banco de dados...",
+            30.0,
+        );
         let backup_timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-        let backup_folder = PathManager::backups_dir().join(format!("migration_{}", backup_timestamp));
+        let backup_folder =
+            PathManager::backups_dir().join(format!("migration_{}", backup_timestamp));
         fs::create_dir_all(&backup_folder)?;
 
         let backup_db_file = backup_folder.join("arce_tools_backup.db");
@@ -182,7 +239,8 @@ impl MigrationManager {
             drop(src_conn);
             drop(dst_conn);
 
-            source_sha = Self::compute_file_sha256(&backup_db_file).unwrap_or_else(|_| "ERROR".into());
+            source_sha =
+                Self::compute_file_sha256(&backup_db_file).unwrap_or_else(|_| "ERROR".into());
         }
 
         // Backup legacy vault file if present
@@ -193,7 +251,13 @@ impl MigrationManager {
         // ---------------------------------------------------------------------
         // STEP 4: COPY (Managed binaries and workspace reuse)
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::Copy, "Reutilização de Ferramentas", "Migrando componentes externos e workspace...", 40.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::Copy,
+            "Reutilização de Ferramentas",
+            "Migrando componentes externos e workspace...",
+            40.0,
+        );
         let legacy_bin_dir = PathManager::legacy_binaries_dir();
         let target_bin_dir = PathManager::binaries_dir();
         if legacy_bin_dir.exists() {
@@ -214,7 +278,13 @@ impl MigrationManager {
         // ---------------------------------------------------------------------
         // STEP 5: DATABASE_MIGRATION
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::DatabaseMigration, "Migração de Dados", "Migrando tabelas, tarefas e projetos criativos...", 60.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::DatabaseMigration,
+            "Migração de Dados",
+            "Migrando tabelas, tarefas e projetos criativos...",
+            60.0,
+        );
         let _target_db = Db::new(&target_db_file)?;
 
         let mut tasks_migrated = 0;
@@ -282,12 +352,22 @@ impl MigrationManager {
         // ---------------------------------------------------------------------
         // STEP 6: PATH_RECONCILIATION
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::PathReconciliation, "Reconciliação de Caminhos", "Ajustando referências internas de arquivos...", 70.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::PathReconciliation,
+            "Reconciliação de Caminhos",
+            "Ajustando referências internas de arquivos...",
+            70.0,
+        );
         {
             let conn = Connection::open(&target_db_file)?;
-            let old_bin_str = PathManager::legacy_binaries_dir().to_string_lossy().to_string();
+            let old_bin_str = PathManager::legacy_binaries_dir()
+                .to_string_lossy()
+                .to_string();
             let new_bin_str = PathManager::binaries_dir().to_string_lossy().to_string();
-            let old_ws_str = PathManager::legacy_workspace_dir().to_string_lossy().to_string();
+            let old_ws_str = PathManager::legacy_workspace_dir()
+                .to_string_lossy()
+                .to_string();
             let new_ws_str = PathManager::workspace_dir().to_string_lossy().to_string();
 
             // Reconcile managed binary paths in error_logs or tasks if present
@@ -310,13 +390,20 @@ impl MigrationManager {
         // ---------------------------------------------------------------------
         // STEP 7: CREDENTIAL_MIGRATION (Legacy -> Modern DPAPI)
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::CredentialMigration, "Migração de Credenciais", "Re-criptografando credenciais via Windows DPAPI...", 80.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::CredentialMigration,
+            "Migração de Credenciais",
+            "Re-criptografando credenciais via Windows DPAPI...",
+            80.0,
+        );
         let mut credentials_recovered = false;
         let legacy_app_dir = PathManager::legacy_app_data_dir();
         if PathManager::legacy_vault_file().exists() {
             if let Ok(secrets) = SecureVault::read_legacy_secrets(&legacy_app_dir) {
                 for (key, val) in secrets {
-                    if let Ok(()) = SecureVault::store_secret(&PathManager::vault_dir(), &key, &val) {
+                    if let Ok(()) = SecureVault::store_secret(&PathManager::vault_dir(), &key, &val)
+                    {
                         credentials_recovered = true;
                     }
                 }
@@ -326,15 +413,27 @@ impl MigrationManager {
         // ---------------------------------------------------------------------
         // STEP 8: VALIDATION
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::Validation, "Validação de Integridade", "Executando PRAGMA integrity_check e conferência...", 90.0);
-        let target_sha = Self::compute_file_sha256(&target_db_file).unwrap_or_else(|_| "ERROR".into());
+        Self::emit_progress(
+            app,
+            MigrationStep::Validation,
+            "Validação de Integridade",
+            "Executando PRAGMA integrity_check e conferência...",
+            90.0,
+        );
+        let target_sha =
+            Self::compute_file_sha256(&target_db_file).unwrap_or_else(|_| "ERROR".into());
         {
             let conn = Connection::open(&target_db_file)?;
             let integrity: String = conn.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
             if integrity != "ok" {
-                return Err(AppError::Internal(format!("Falha na validação de integridade SQLite: {}", integrity)));
+                return Err(AppError::Internal(format!(
+                    "Falha na validação de integridade SQLite: {}",
+                    integrity
+                )));
             }
-            let fk_check: String = conn.query_row("PRAGMA foreign_key_check", [], |r| r.get(0)).unwrap_or_else(|_| "ok".into());
+            let fk_check: String = conn
+                .query_row("PRAGMA foreign_key_check", [], |r| r.get(0))
+                .unwrap_or_else(|_| "ok".into());
             if fk_check != "ok" && !fk_check.is_empty() {
                 // Warning on FK if any
             }
@@ -366,7 +465,13 @@ impl MigrationManager {
         // ---------------------------------------------------------------------
         // STEP 9: COMMIT
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::Commit, "Finalização", "Gravando assinatura de migração...", 95.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::Commit,
+            "Finalização",
+            "Gravando assinatura de migração...",
+            95.0,
+        );
         {
             let conn = Connection::open(&target_db_file)?;
             conn.execute(
@@ -386,7 +491,13 @@ impl MigrationManager {
         // ---------------------------------------------------------------------
         // STEP 10: COMPLETED
         // ---------------------------------------------------------------------
-        Self::emit_progress(app, MigrationStep::Completed, "Concluído", "Todos os dados foram preservados e migrados com sucesso!", 100.0);
+        Self::emit_progress(
+            app,
+            MigrationStep::Completed,
+            "Concluído",
+            "Todos os dados foram preservados e migrados com sucesso!",
+            100.0,
+        );
 
         Ok(MigrationStatus {
             has_legacy_data: true,

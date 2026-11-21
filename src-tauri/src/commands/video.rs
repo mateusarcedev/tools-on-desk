@@ -117,12 +117,19 @@ pub async fn start_video_trim(
 
     let options_json = serde_json::to_string(&options).ok();
 
-    let mode_str = if options.fast_copy { "Rápido" } else { "Preciso" };
+    let mode_str = if options.fast_copy {
+        "Rápido"
+    } else {
+        "Preciso"
+    };
 
     let task = Task {
         id: task_id.clone(),
         name: file_name,
-        op: format!("Corte {} ({:.1}s - {:.1}s)", mode_str, options.start_seconds, options.end_seconds),
+        op: format!(
+            "Corte {} ({:.1}s - {:.1}s)",
+            mode_str, options.start_seconds, options.end_seconds
+        ),
         mod_name: "video".to_string(),
         status: TaskStatus::Waiting,
         progress: 0.0,

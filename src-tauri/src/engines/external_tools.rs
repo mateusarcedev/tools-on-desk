@@ -2,8 +2,8 @@ use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
@@ -69,13 +69,18 @@ impl ExternalToolManager {
                 let local_path = Path::new(&local_app_data);
 
                 // Check legacy ArceTools binaries cache for seamless transition
-                let legacy_bin = crate::platform::PathManager::legacy_binaries_dir().join(&exe_name);
+                let legacy_bin =
+                    crate::platform::PathManager::legacy_binaries_dir().join(&exe_name);
                 if legacy_bin.is_file() {
                     return Some(legacy_bin);
                 }
 
                 // Check WinGet Links
-                let links_bin = local_path.join("Microsoft").join("WinGet").join("Links").join(&exe_name);
+                let links_bin = local_path
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links")
+                    .join(&exe_name);
                 if links_bin.is_file() {
                     return Some(links_bin);
                 }
@@ -90,10 +95,11 @@ impl ExternalToolManager {
                                 continue;
                             }
                             let dir_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                            
+
                             // Check for ffmpeg/ffprobe
-                            if (binary_name == "ffmpeg" || binary_name == "ffprobe") 
-                                && (dir_name.contains("FFmpeg") || dir_name.contains("ffmpeg")) {
+                            if (binary_name == "ffmpeg" || binary_name == "ffprobe")
+                                && (dir_name.contains("FFmpeg") || dir_name.contains("ffmpeg"))
+                            {
                                 let direct = path.join("bin").join(&exe_name);
                                 if direct.is_file() {
                                     return Some(direct);
@@ -166,18 +172,27 @@ impl ExternalToolManager {
     }
 
     pub fn get_ffmpeg() -> AppResult<PathBuf> {
-        Self::find_executable("ffmpeg")
-            .ok_or_else(|| AppError::Internal("FFmpeg não foi encontrado no sistema. Instale ou configure o binário.".into()))
+        Self::find_executable("ffmpeg").ok_or_else(|| {
+            AppError::Internal(
+                "FFmpeg não foi encontrado no sistema. Instale ou configure o binário.".into(),
+            )
+        })
     }
 
     pub fn get_ffprobe() -> AppResult<PathBuf> {
-        Self::find_executable("ffprobe")
-            .ok_or_else(|| AppError::Internal("ffprobe não foi encontrado no sistema. Instale ou configure o binário.".into()))
+        Self::find_executable("ffprobe").ok_or_else(|| {
+            AppError::Internal(
+                "ffprobe não foi encontrado no sistema. Instale ou configure o binário.".into(),
+            )
+        })
     }
 
     pub fn get_ytdlp() -> AppResult<PathBuf> {
-        Self::find_executable("yt-dlp")
-            .ok_or_else(|| AppError::Internal("yt-dlp não foi encontrado no sistema. Instale ou configure o binário.".into()))
+        Self::find_executable("yt-dlp").ok_or_else(|| {
+            AppError::Internal(
+                "yt-dlp não foi encontrado no sistema. Instale ou configure o binário.".into(),
+            )
+        })
     }
 
     /// Check statuses of all 3 external tools
@@ -270,7 +285,11 @@ impl ExternalToolManager {
         crate::platform::ProcessManager::configure_command(&mut cmd);
 
         let mut child = cmd.spawn().map_err(|e| {
-            AppError::Internal(format!("Falha ao iniciar processo {}: {}", cmd_path.display(), e))
+            AppError::Internal(format!(
+                "Falha ao iniciar processo {}: {}",
+                cmd_path.display(),
+                e
+            ))
         })?;
 
         let stdout = child.stdout.take();
@@ -326,6 +345,24 @@ impl ExternalToolManager {
                         return Err(AppError::Canceled);
                     }
                     if !status.success() {
+                        // Preserve the final diagnostic lines. A process can exit while its
+                        // stderr/stdout pipes still contain the actionable failure reason.
+                        if let Some(reader) = stdout_reader.as_mut() {
+                            loop {
+                                match reader.next_line().await {
+                                    Ok(Some(line)) => on_line(&line),
+                                    _ => break,
+                                }
+                            }
+                        }
+                        if let Some(reader) = stderr_reader.as_mut() {
+                            loop {
+                                match reader.next_line().await {
+                                    Ok(Some(line)) => on_line(&line),
+                                    _ => break,
+                                }
+                            }
+                        }
                         return Err(AppError::Internal(format!("Processo encerrou com status: {}", status)));
                     }
                     return Ok(());

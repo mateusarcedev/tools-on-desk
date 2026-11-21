@@ -1,22 +1,23 @@
 use crate::domain::{
     AudioConvertOptions, AudioTrimOptions, DownloadOptions, ErrorLogEntry, HistoryEntry,
     ImageConvertOptions, ImagesToPdfOptions, PdfCompressOptions, PdfMergeOptions,
-    PdfOrganizeOptions, PdfSplitOptions, PdfToDocxOptions, PosterOptions, Task, TaskStatus,
-    VideoCompressOptions, VideoConvertOptions, VideoExtractAudioOptions, VideoExtractFrameOptions,
-    VideoTrimOptions, WordToPdfOptions,
+    PdfOrganizeOptions, PdfSplitOptions, PdfToDocxOptions, PosterOptions, RenderMotionOptions,
+    Task, TaskStatus, VideoCompressOptions, VideoConvertOptions, VideoExtractAudioOptions,
+    VideoExtractFrameOptions, VideoTrimOptions, WordToPdfOptions,
 };
 use crate::engines::{
-    AudioEngine, DocumentEngine, DownloadEngine, ImageEngine, PosterEngine, VideoEngine,
+    AudioEngine, DocumentEngine, DownloadEngine, ImageEngine, MotionStudioManager, PosterEngine,
+    VideoEngine,
 };
 use crate::error::{AppError, AppResult};
 use crate::storage::Db;
 use chrono::{Local, Utc};
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, Semaphore};
+use tokio::sync::{Semaphore, mpsc};
 use uuid::Uuid;
 
 pub enum TaskJob {
@@ -38,6 +39,7 @@ pub enum TaskJob {
     PdfCompress(PdfCompressOptions),
     WordToPdf(WordToPdfOptions),
     PdfToDocx(PdfToDocxOptions),
+    MotionRender(RenderMotionOptions),
 }
 
 #[derive(Clone)]
@@ -84,13 +86,17 @@ impl TaskManager {
                     let _permit = permit;
 
                     // Update status to processing
-                    let _ = db.update_task_status(&task_id, TaskStatus::Processing, 0.0, None, None);
+                    let _ =
+                        db.update_task_status(&task_id, TaskStatus::Processing, 0.0, None, None);
                     if let Some(ref a) = app {
-                        let _ = a.emit("task-status-changed", serde_json::json!({
-                            "id": task_id,
-                            "status": "processing",
-                            "progress": 0.0
-                        }));
+                        let _ = a.emit(
+                            "task-status-changed",
+                            serde_json::json!({
+                                "id": task_id,
+                                "status": "processing",
+                                "progress": 0.0
+                            }),
+                        );
                     }
 
                     let task_id_for_prog = task_id.clone();
@@ -101,10 +107,13 @@ impl TaskManager {
                     let progress_cb = move |p: f64| {
                         let _ = db_for_prog.update_task_progress(&task_id_for_prog, p);
                         if let Some(ref a) = app_for_prog {
-                            let _ = a.emit("task-progress", serde_json::json!({
-                                "id": task_id_for_prog,
-                                "progress": p
-                            }));
+                            let _ = a.emit(
+                                "task-progress",
+                                serde_json::json!({
+                                    "id": task_id_for_prog,
+                                    "progress": p
+                                }),
+                            );
                         }
                     };
 
@@ -163,11 +172,14 @@ impl TaskManager {
                             VideoEngine::trim(&opts, cancel_check.clone(), progress_cb).await
                         }
                         TaskJob::VideoExtractAudio(opts) => {
-                            AudioEngine::extract_audio_from_video(&opts, cancel_check.clone(), progress_cb).await
+                            AudioEngine::extract_audio_from_video(
+                                &opts,
+                                cancel_check.clone(),
+                                progress_cb,
+                            )
+                            .await
                         }
-                        TaskJob::VideoExtractFrame(opts) => {
-                            VideoEngine::extract_frame(&opts).await
-                        }
+                        TaskJob::VideoExtractFrame(opts) => VideoEngine::extract_frame(&opts).await,
                         TaskJob::DownloadMedia(opts) => {
                             DownloadEngine::download(&opts, cancel_check.clone(), progress_cb).await
                         }
@@ -249,6 +261,25 @@ impl TaskManager {
                                 .and_then(|r| r)
                             }
                         }
+                        TaskJob::MotionRender(opts) => {
+                            let output_dir = task
+                                .target_path
+                                .as_deref()
+                                .map(std::path::PathBuf::from)
+                                .unwrap_or_else(|| {
+                                    crate::platform::PathManager::projects_dir()
+                                        .join("motion-exports")
+                                });
+                            MotionStudioManager::render_to_mp4(
+                                &opts,
+                                &output_dir,
+                                db.clone(),
+                                app.clone(),
+                                cancel_check.clone(),
+                                progress_cb,
+                            )
+                            .await
+                        }
                     };
 
                     let now = Local::now().format("%d %b, %H:%M").to_string();
@@ -285,11 +316,14 @@ impl TaskManager {
                             let _ = db.insert_history(&history_entry);
 
                             if let Some(ref a) = app {
-                                let _ = a.emit("task-completed", serde_json::json!({
-                                    "id": task_id,
-                                    "status": "done",
-                                    "progress": 1.0
-                                }));
+                                let _ = a.emit(
+                                    "task-completed",
+                                    serde_json::json!({
+                                        "id": task_id,
+                                        "status": "done",
+                                        "progress": 1.0
+                                    }),
+                                );
                             }
                         }
                         Err(AppError::Canceled) => {
@@ -301,11 +335,14 @@ impl TaskManager {
                                 Some(&now),
                             );
                             if let Some(ref a) = app {
-                                let _ = a.emit("task-status-changed", serde_json::json!({
-                                    "id": task_id,
-                                    "status": "canceled",
-                                    "error": "Cancelado pelo usuário"
-                                }));
+                                let _ = a.emit(
+                                    "task-status-changed",
+                                    serde_json::json!({
+                                        "id": task_id,
+                                        "status": "canceled",
+                                        "error": "Cancelado pelo usuário"
+                                    }),
+                                );
                             }
                         }
                         Err(err) => {
@@ -336,7 +373,10 @@ impl TaskManager {
 
                             // Persistent registration in Central de Erros e Diagnósticos
                             let error_entry = ErrorLogEntry {
-                                id: format!("ERR-{}", Uuid::new_v4().to_string()[..8].to_uppercase()),
+                                id: format!(
+                                    "ERR-{}",
+                                    Uuid::new_v4().to_string()[..8].to_uppercase()
+                                ),
                                 created_at: Utc::now().to_rfc3339(),
                                 severity: "ERROR".to_string(),
                                 source: "TASK".to_string(),
@@ -355,11 +395,14 @@ impl TaskManager {
 
                             if let Some(ref a) = app {
                                 let _ = a.emit("error-log-created", &error_entry);
-                                let _ = a.emit("task-status-changed", serde_json::json!({
-                                    "id": task_id,
-                                    "status": "failed",
-                                    "error": err_msg
-                                }));
+                                let _ = a.emit(
+                                    "task-status-changed",
+                                    serde_json::json!({
+                                        "id": task_id,
+                                        "status": "failed",
+                                        "error": err_msg
+                                    }),
+                                );
                             }
                         }
                     }
@@ -415,11 +458,14 @@ impl TaskManager {
         )?;
 
         if let Some(ref a) = self.app_handle {
-            let _ = a.emit("task-status-changed", serde_json::json!({
-                "id": id,
-                "status": "canceled",
-                "error": "Cancelado pelo usuário"
-            }));
+            let _ = a.emit(
+                "task-status-changed",
+                serde_json::json!({
+                    "id": id,
+                    "status": "canceled",
+                    "error": "Cancelado pelo usuário"
+                }),
+            );
         }
 
         Ok(())
@@ -438,41 +484,57 @@ impl TaskManager {
                 "images" => {
                     if task.op.contains("PDF") {
                         let opts: ImagesToPdfOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                            .map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::ImagesToPdf(opts)
                     } else {
                         let opts: ImageConvertOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                            .map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::ConvertImages(opts)
                     }
                 }
                 "audio" => {
                     if task.op.contains("Corte") {
-                        let opts: AudioTrimOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                        let opts: AudioTrimOptions =
+                            serde_json::from_str(&options_json).map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::AudioTrim(opts)
                     } else {
                         let opts: AudioConvertOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                            .map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::AudioConvert(opts)
                     }
                 }
                 "video" => {
                     if task.op.contains("Comprimir") {
                         let opts: VideoCompressOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                            .map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::VideoCompress(opts)
                     } else if task.op.contains("Corte") {
-                        let opts: VideoTrimOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                        let opts: VideoTrimOptions =
+                            serde_json::from_str(&options_json).map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::VideoTrim(opts)
                     } else if task.op.contains("Extrair áudio") {
                         let opts: VideoExtractAudioOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                            .map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::VideoExtractAudio(opts)
                     } else {
                         let opts: VideoConvertOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                            .map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::VideoConvert(opts)
                     }
                 }
@@ -483,28 +545,40 @@ impl TaskManager {
                 }
                 "documents" => {
                     if task.op.contains("Unir") {
-                        let opts: PdfMergeOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                        let opts: PdfMergeOptions =
+                            serde_json::from_str(&options_json).map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::PdfMerge(opts)
                     } else if task.op.contains("Dividir") {
-                        let opts: PdfSplitOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                        let opts: PdfSplitOptions =
+                            serde_json::from_str(&options_json).map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::PdfSplit(opts)
                     } else if task.op.contains("Organizar") {
                         let opts: PdfOrganizeOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                            .map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::PdfOrganize(opts)
                     } else if task.op.contains("Comprimir") {
                         let opts: PdfCompressOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                            .map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::PdfCompress(opts)
                     } else if task.op.contains("Word para PDF") {
-                        let opts: WordToPdfOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                        let opts: WordToPdfOptions =
+                            serde_json::from_str(&options_json).map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::WordToPdf(opts)
                     } else if task.op.contains("PDF para Word") {
-                        let opts: PdfToDocxOptions = serde_json::from_str(&options_json)
-                            .map_err(|e| AppError::InvalidInput(format!("Opções inválidas: {}", e)))?;
+                        let opts: PdfToDocxOptions =
+                            serde_json::from_str(&options_json).map_err(|e| {
+                                AppError::InvalidInput(format!("Opções inválidas: {}", e))
+                            })?;
                         TaskJob::PdfToDocx(opts)
                     } else {
                         return Err(AppError::InvalidInput(
@@ -512,7 +586,18 @@ impl TaskManager {
                         ));
                     }
                 }
-                _ => return Err(AppError::InvalidInput("Tipo de tarefa não suportado para repetição".into())),
+                "creative_motion" => {
+                    let opts: RenderMotionOptions =
+                        serde_json::from_str(&options_json).map_err(|e| {
+                            AppError::InvalidInput(format!("Opções MOTION inválidas: {e}"))
+                        })?;
+                    TaskJob::MotionRender(opts)
+                }
+                _ => {
+                    return Err(AppError::InvalidInput(
+                        "Tipo de tarefa não suportado para repetição".into(),
+                    ));
+                }
             };
 
             let updated_task = Task {
@@ -522,13 +607,18 @@ impl TaskManager {
                 ..task
             };
 
-            let _ = self.db.update_task_status(id, TaskStatus::Waiting, 0.0, None, None);
+            let _ = self
+                .db
+                .update_task_status(id, TaskStatus::Waiting, 0.0, None, None);
             if let Some(ref a) = self.app_handle {
-                let _ = a.emit("task-status-changed", serde_json::json!({
-                    "id": id,
-                    "status": "waiting",
-                    "progress": 0.0
-                }));
+                let _ = a.emit(
+                    "task-status-changed",
+                    serde_json::json!({
+                        "id": id,
+                        "status": "waiting",
+                        "progress": 0.0
+                    }),
+                );
             }
 
             self.job_tx

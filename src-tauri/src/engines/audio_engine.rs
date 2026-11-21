@@ -2,8 +2,8 @@ use crate::domain::{AudioConvertOptions, AudioTrimOptions, VideoExtractAudioOpti
 use crate::engines::{ExternalToolManager, MediaEngine};
 use crate::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 pub struct AudioEngine;
 
@@ -18,12 +18,18 @@ impl AudioEngine {
     {
         let input_path = Path::new(&options.input_path);
         if !input_path.is_file() {
-            return Err(AppError::InvalidInput(format!("Arquivo de áudio não encontrado: {}", options.input_path)));
+            return Err(AppError::InvalidInput(format!(
+                "Arquivo de áudio não encontrado: {}",
+                options.input_path
+            )));
         }
 
         // Probe duration for real progress
         let media_info = MediaEngine::probe(&options.input_path).await.ok();
-        let total_duration = media_info.as_ref().map(|m| m.duration_seconds).unwrap_or(0.0);
+        let total_duration = media_info
+            .as_ref()
+            .map(|m| m.duration_seconds)
+            .unwrap_or(0.0);
 
         let ffmpeg_path = ExternalToolManager::get_ffmpeg()?;
 
@@ -31,10 +37,16 @@ impl AudioEngine {
         let target_ext = options.format.to_lowercase().replace('.', "");
         let output_dir = match &options.output_dir {
             Some(dir) => PathBuf::from(dir),
-            None => input_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf(),
+            None => input_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
         };
 
-        let file_stem = input_path.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
+        let file_stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("audio");
         let target_path = Self::resolve_unique_path(&output_dir, file_stem, &target_ext);
 
         let mut args: Vec<String> = vec![
@@ -153,7 +165,10 @@ impl AudioEngine {
     {
         let input_path = Path::new(&options.input_path);
         if !input_path.is_file() {
-            return Err(AppError::InvalidInput(format!("Arquivo de áudio não encontrado: {}", options.input_path)));
+            return Err(AppError::InvalidInput(format!(
+                "Arquivo de áudio não encontrado: {}",
+                options.input_path
+            )));
         }
 
         let total_duration = (options.end_seconds - options.start_seconds).max(0.1);
@@ -162,16 +177,27 @@ impl AudioEngine {
         let ext = options
             .format
             .as_deref()
-            .unwrap_or_else(|| input_path.extension().and_then(|s| s.to_str()).unwrap_or("mp3"))
+            .unwrap_or_else(|| {
+                input_path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("mp3")
+            })
             .to_lowercase()
             .replace('.', "");
 
         let output_dir = match &options.output_dir {
             Some(dir) => PathBuf::from(dir),
-            None => input_path.parent().unwrap_or_else(|| Path::new(".")).to_path_buf(),
+            None => input_path
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .to_path_buf(),
         };
 
-        let file_stem = input_path.file_stem().and_then(|s| s.to_str()).unwrap_or("audio");
+        let file_stem = input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("audio");
         let target_stem = format!("{}_corte", file_stem);
         let target_path = Self::resolve_unique_path(&output_dir, &target_stem, &ext);
 

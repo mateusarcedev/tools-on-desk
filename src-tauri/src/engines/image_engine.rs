@@ -1,6 +1,6 @@
 use crate::domain::{ImageConvertOptions, ImageEditOptions, ImageEditResult, ImagesToPdfOptions};
 use crate::error::{AppError, AppResult};
-use image::{imageops::FilterType, DynamicImage, GenericImageView, RgbaImage};
+use image::{DynamicImage, GenericImageView, RgbaImage, imageops::FilterType};
 use std::fs::File;
 use std::io::{BufWriter, Cursor, Write};
 use std::path::Path;
@@ -56,8 +56,9 @@ impl ImageEngine {
         }
 
         let orig_size = std::fs::metadata(src_p)?.len();
-        let img = image::open(src_p)
-            .map_err(|e| AppError::Image(format!("Falha ao abrir imagem {}: {}", source_path, e)))?;
+        let img = image::open(src_p).map_err(|e| {
+            AppError::Image(format!("Falha ao abrir imagem {}: {}", source_path, e))
+        })?;
 
         let (orig_w, orig_h) = img.dimensions();
 
@@ -181,10 +182,7 @@ impl ImageEngine {
         Ok(results)
     }
 
-    pub fn images_to_pdf<F>(
-        options: &ImagesToPdfOptions,
-        progress_cb: F,
-    ) -> AppResult<String>
+    pub fn images_to_pdf<F>(options: &ImagesToPdfOptions, progress_cb: F) -> AppResult<String>
     where
         F: Fn(f64),
     {
@@ -270,7 +268,10 @@ impl ImageEngine {
 
             let img_header = format!(
                 "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
-                img_obj_id, img_w, img_h, jpeg_bytes.len()
+                img_obj_id,
+                img_w,
+                img_h,
+                jpeg_bytes.len()
             );
             writer.write_bytes(img_header.as_bytes())?;
             writer.write_bytes(&jpeg_bytes)?;
@@ -441,10 +442,18 @@ impl ImageEngine {
         let target_str = if let Some(out_p) = options.output_path {
             out_p
         } else {
-            let stem = src_p.file_stem().and_then(|s| s.to_str()).unwrap_or("edited");
+            let stem = src_p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("edited");
             let ext = options.output_format.as_deref().unwrap_or("png");
             let parent = src_p.parent().unwrap_or_else(|| Path::new("."));
-            let filename = format!("{}_edited_{}.{}", stem, chrono::Utc::now().timestamp_millis(), ext);
+            let filename = format!(
+                "{}_edited_{}.{}",
+                stem,
+                chrono::Utc::now().timestamp_millis(),
+                ext
+            );
             parent.join(filename).to_string_lossy().to_string()
         };
 
@@ -453,16 +462,20 @@ impl ImageEngine {
             let _ = std::fs::create_dir_all(p);
         }
 
-        let mut out_file = File::create(target_path)
-            .map_err(|e| AppError::Io(e))?;
+        let mut out_file = File::create(target_path).map_err(|e| AppError::Io(e))?;
 
-        let fmt_lower = options.output_format.as_deref().unwrap_or("png").to_lowercase();
+        let fmt_lower = options
+            .output_format
+            .as_deref()
+            .unwrap_or("png")
+            .to_lowercase();
         let (final_w, final_h) = img.dimensions();
 
         if fmt_lower == "jpg" || fmt_lower == "jpeg" {
             let rgb = img.to_rgb8();
             let quality = options.quality.unwrap_or(90).clamp(1, 100);
-            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_file, quality);
+            let mut encoder =
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out_file, quality);
             encoder
                 .encode(
                     rgb.as_raw(),

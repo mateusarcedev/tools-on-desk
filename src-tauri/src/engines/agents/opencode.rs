@@ -1,4 +1,4 @@
-use crate::engines::agents::types::{find_agent_binary, AgentAuthStatus, AgentInfo, AgentModel};
+use crate::engines::agents::types::{AgentAuthStatus, AgentInfo, AgentModel, find_agent_binary};
 use crate::error::{AppError, AppResult};
 use crate::platform::processes::ProcessManager;
 use std::path::PathBuf;
@@ -10,11 +10,14 @@ pub struct OpenCodeDriver;
 
 impl OpenCodeDriver {
     pub fn find_binary() -> Option<PathBuf> {
-        find_agent_binary("opencode", &[
-            ".opencode/bin/opencode",
-            ".local/bin/opencode",
-            "AppData/Local/Programs/OpenCode/opencode.exe",
-        ])
+        find_agent_binary(
+            "opencode",
+            &[
+                ".opencode/bin/opencode",
+                ".local/bin/opencode",
+                "AppData/Local/Programs/OpenCode/opencode.exe",
+            ],
+        )
     }
 
     pub async fn detect() -> AgentInfo {
@@ -39,21 +42,21 @@ impl OpenCodeDriver {
         let mut ver_cmd = Command::new(&bin);
         ver_cmd.arg("--version");
         ProcessManager::configure_command(&mut ver_cmd);
-        let version = match tokio::time::timeout(tokio::time::Duration::from_secs(3), ver_cmd.output()).await {
-            Ok(Ok(out)) if out.status.success() => {
-                let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                Some(s)
-            }
-            _ => None,
-        };
+        let version =
+            match tokio::time::timeout(tokio::time::Duration::from_secs(3), ver_cmd.output()).await
+            {
+                Ok(Ok(out)) if out.status.success() => {
+                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                    Some(s)
+                }
+                _ => None,
+            };
 
-        let available_models = vec![
-            AgentModel {
-                id: "opencode-default".into(),
-                name: "OpenCode Engine".into(),
-                description: Some("Motor local open-source para raciocínio e scaffolding".into()),
-            },
-        ];
+        let available_models = vec![AgentModel {
+            id: "opencode-default".into(),
+            name: "OpenCode Engine".into(),
+            description: Some("Motor local open-source para raciocínio e scaffolding".into()),
+        }];
 
         AgentInfo {
             id: "opencode".into(),
@@ -92,11 +95,13 @@ impl OpenCodeDriver {
         cmd.stderr(Stdio::piped());
         ProcessManager::configure_command(&mut cmd);
 
-        let mut child = cmd.spawn()
-            .map_err(|e| AppError::Internal(format!("Falha ao iniciar processo do OpenCode: {}", e)))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            AppError::Internal(format!("Falha ao iniciar processo do OpenCode: {}", e))
+        })?;
 
-        let stdout = child.stdout.take()
-            .ok_or_else(|| AppError::Internal("Não foi possível capturar stdout do OpenCode".into()))?;
+        let stdout = child.stdout.take().ok_or_else(|| {
+            AppError::Internal("Não foi possível capturar stdout do OpenCode".into())
+        })?;
 
         let mut reader = BufReader::new(stdout).lines();
         let mut output_lines = Vec::new();
@@ -105,7 +110,9 @@ impl OpenCodeDriver {
             output_lines.push(line);
         }
 
-        let status = child.wait().await
+        let status = child
+            .wait()
+            .await
             .map_err(|e| AppError::Internal(format!("Falha ao aguardar OpenCode: {}", e)))?;
 
         if !status.success() && output_lines.is_empty() {

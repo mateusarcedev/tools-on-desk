@@ -6,17 +6,18 @@ use crate::domain::{
     NvidiaVideoGenOptions, NvidiaVideoGenResult, OpenCodeStatus, ProcessedReference,
     ReferencePurpose, RenderMotionOptions, TemplateParameter,
 };
+use crate::domain::{Task, TaskStatus};
 use crate::engines::agents::ExecuteAgentPromptPayload;
 use crate::engines::{
-    AgentInfo, AgentManager, EnhancePromptResult, ImageEngine, MotionEngine, MotionDirector,
-    MotionBriefing, NvidiaAIProvider, NvidiaValidationResult, OpenCodeManager, ReferenceEngine,
-    SkillManager, WebRenderer,
+    AgentInfo, AgentManager, EnhancePromptResult, ImageEngine, MotionBriefing, MotionDirector,
+    MotionEngine, MotionStudioManager, NvidiaAIProvider, NvidiaValidationResult, OpenCodeManager,
+    ReferenceEngine, SkillManager,
 };
 use crate::error::AppError;
 use crate::storage::Db;
-use tauri::{AppHandle, State};
+use crate::tasks::{TaskJob, TaskManager};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use tauri::{AppHandle, State};
 
 fn get_app_data_path(_app: &AppHandle) -> PathBuf {
     crate::utils::PathManager::app_root_dir()
@@ -33,19 +34,14 @@ fn get_export_path(app: &AppHandle) -> PathBuf {
 // --------------------------------------------------------------------------
 
 #[tauri::command]
-pub async fn save_nvidia_key(
-    app: AppHandle,
-    key: String,
-) -> Result<(), AppError> {
+pub async fn save_nvidia_key(app: AppHandle, key: String) -> Result<(), AppError> {
     let app_data = get_app_data_path(&app);
     NvidiaAIProvider::save_api_key(&app_data, &key)?;
     Ok(())
 }
 
 #[tauri::command]
-pub async fn get_nvidia_key_status(
-    app: AppHandle,
-) -> Result<NvidiaKeyStatus, AppError> {
+pub async fn get_nvidia_key_status(app: AppHandle) -> Result<NvidiaKeyStatus, AppError> {
     let app_data = get_app_data_path(&app);
     let status = NvidiaAIProvider::get_key_status(&app_data)?;
     Ok(status)
@@ -102,7 +98,11 @@ pub async fn generate_ai_image(
             let asset = CreativeAsset {
                 id: uuid::Uuid::new_v4().to_string(),
                 project_id: None,
-                name: Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or("image.png").into(),
+                name: Path::new(path)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("image.png")
+                    .into(),
                 asset_type: "image".into(),
                 file_path: path.clone(),
                 file_size_bytes: meta.len(),
@@ -171,7 +171,14 @@ pub async fn generate_creative_plan(
         skills = skill_mgr.list_skills(None, None);
     }
 
-    let plan = NvidiaAIProvider::generate_creative_plan(&app_data, &prompt, &project_type, &style, &skills).await?;
+    let plan = NvidiaAIProvider::generate_creative_plan(
+        &app_data,
+        &prompt,
+        &project_type,
+        &style,
+        &skills,
+    )
+    .await?;
     Ok(plan)
 }
 
@@ -269,10 +276,7 @@ pub fn update_creative_project(
 }
 
 #[tauri::command]
-pub fn delete_creative_project(
-    db: State<'_, Db>,
-    id: String,
-) -> Result<(), AppError> {
+pub fn delete_creative_project(db: State<'_, Db>, id: String) -> Result<(), AppError> {
     db.delete_creative_project(&id)?;
     Ok(())
 }
@@ -286,6 +290,74 @@ pub fn list_creative_assets(
     Ok(list)
 }
 
+fn copy_asset_to_root(
+    source: &Path,
+    asset_root: &Path,
+    asset_id: &str,
+) -> Result<PathBuf, AppError> {
+    if !source.is_file() {
+        return Err(AppError::InvalidInput(format!(
+            "Arquivo de asset não encontrado: {}",
+            source.display()
+        )));
+    }
+    if asset_id.is_empty()
+        || !asset_id
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || character == '-')
+    {
+        return Err(AppError::InvalidInput(
+            "Identificador de asset inválido.".into(),
+        ));
+    }
+
+    let extension = source
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| {
+            !extension.is_empty()
+                && extension.len() <= 10
+                && extension
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric())
+        })
+        .map(|extension| format!(".{}", extension.to_ascii_lowercase()))
+        .unwrap_or_default();
+    std::fs::create_dir_all(asset_root)?;
+    let destination = asset_root.join(format!("{}{}", asset_id, extension));
+    std::fs::copy(source, &destination).map_err(|error| {
+        AppError::Io(std::io::Error::new(
+            error.kind(),
+            format!(
+                "Falha ao copiar asset para o armazenamento do ToolsOnDesk: {}",
+                error
+            ),
+        ))
+    })?;
+    Ok(destination)
+}
+
+fn ensure_managed_asset(source: &Path) -> Result<PathBuf, AppError> {
+    let canonical_source = source
+        .canonicalize()
+        .map_err(|error| AppError::InvalidInput(format!("Asset não encontrado: {}", error)))?;
+    let generated_images = crate::platform::PathManager::app_root_dir()
+        .join("creative_assets")
+        .join("images");
+    for root in [crate::platform::PathManager::assets_dir(), generated_images] {
+        if let Ok(canonical_root) = root.canonicalize() {
+            if canonical_source.starts_with(canonical_root) {
+                return Ok(canonical_source);
+            }
+        }
+    }
+    copy_asset_to_root(
+        &canonical_source,
+        &crate::platform::PathManager::assets_dir(),
+        &uuid::Uuid::new_v4().to_string(),
+    )
+}
+
 #[tauri::command]
 pub fn import_creative_asset(
     db: State<'_, Db>,
@@ -294,14 +366,24 @@ pub fn import_creative_asset(
 ) -> Result<CreativeAsset, AppError> {
     let path = Path::new(&file_path);
     if !path.is_file() {
-        return Err(AppError::InvalidInput(format!("Arquivo não encontrado: {}", file_path)));
+        return Err(AppError::InvalidInput(format!(
+            "Arquivo não encontrado: {}",
+            file_path
+        )));
     }
 
-    let meta = std::fs::metadata(path)
-        .map_err(|e| AppError::Io(e))?;
+    let meta = std::fs::metadata(path).map_err(|e| AppError::Io(e))?;
 
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("asset").to_string();
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("asset")
+        .to_string();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_lowercase();
 
     let (asset_type, mime) = match ext.as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "svg" => ("image", format!("image/{}", ext)),
@@ -311,12 +393,15 @@ pub fn import_creative_asset(
         _ => ("other", "application/octet-stream".into()),
     };
 
+    let asset_id = uuid::Uuid::new_v4().to_string();
+    let managed_path =
+        copy_asset_to_root(path, &crate::platform::PathManager::assets_dir(), &asset_id)?;
     let asset = CreativeAsset {
-        id: uuid::Uuid::new_v4().to_string(),
+        id: asset_id,
         project_id,
         name,
         asset_type: asset_type.into(),
-        file_path: path.to_string_lossy().to_string(),
+        file_path: managed_path.to_string_lossy().to_string(),
         file_size_bytes: meta.len(),
         width: None,
         height: None,
@@ -325,15 +410,15 @@ pub fn import_creative_asset(
         created_at: chrono::Utc::now().to_rfc3339(),
     };
 
-    db.insert_creative_asset(&asset)?;
+    if let Err(error) = db.insert_creative_asset(&asset) {
+        let _ = std::fs::remove_file(&managed_path);
+        return Err(error);
+    }
     Ok(asset)
 }
 
 #[tauri::command]
-pub fn delete_creative_asset(
-    db: State<'_, Db>,
-    id: String,
-) -> Result<(), AppError> {
+pub fn delete_creative_asset(db: State<'_, Db>, id: String) -> Result<(), AppError> {
     db.delete_creative_asset(&id)?;
     Ok(())
 }
@@ -346,44 +431,48 @@ pub fn delete_creative_asset(
 pub async fn render_motion_project(
     app: AppHandle,
     db: State<'_, Db>,
+    task_mgr: State<'_, TaskManager>,
     options: RenderMotionOptions,
 ) -> Result<String, AppError> {
-    let export_dir = get_export_path(&app);
-    let cancel_token = Arc::new(std::sync::atomic::AtomicBool::new(false));
-
-    // HTML-first renderer by default; legacy FFmpeg only when explicitly requested
-    let res = if options.quality == "legacy_ffmpeg" || options.format == "legacy_ffmpeg" {
-        MotionEngine::render_to_mp4(
-            &options,
-            &export_dir,
-            cancel_token,
-            |_progress| {},
-        ).await?
-    } else {
-        WebRenderer::render_to_mp4(
-            &options,
-            &export_dir,
-            cancel_token,
-            |_progress| {},
-        ).await?
-    };
-
-    // Update project status if project_id is given
-    if let Some(ref pid) = options.project_id {
-        if let Ok(Some(mut proj)) = db.get_creative_project(pid) {
-            proj.output_path = Some(res.clone());
-            proj.status = "completed".into();
-            let _ = db.update_creative_project(&proj);
-        }
+    let composition = MotionStudioManager::validate_options(&options)?;
+    if !crate::engines::DependencyManager::is_motion_studio_installed() {
+        return Err(AppError::Dependency(
+            "MOTION Studio 1.1.1 precisa estar instalado e validado no Setup.".into(),
+        ));
     }
-
-    Ok(res)
+    let task_id = uuid::Uuid::new_v4().to_string();
+    let output_dir = crate::platform::PathManager::default_export_folder(&app).join("Creative");
+    let options_json = serde_json::to_string(&options).map_err(|error| {
+        AppError::Creative(format!(
+            "Não foi possível preservar as opções MOTION: {error}"
+        ))
+    })?;
+    let task = Task {
+        id: task_id.clone(),
+        name: options.output_filename.clone(),
+        op: format!(
+            "Renderizar MOTION {}×{} · {:.1}s",
+            composition.width, composition.height, composition.duration_sec
+        ),
+        mod_name: "creative_motion".into(),
+        status: TaskStatus::Waiting,
+        progress: 0.0,
+        source_path: options.project_id.clone(),
+        target_path: Some(output_dir.to_string_lossy().into_owned()),
+        options_json: Some(options_json),
+        error: None,
+        size_mb: None,
+        speed: None,
+        created_at: chrono::Local::now().format("%d %b, %H:%M").to_string(),
+        finished_at: None,
+    };
+    task_mgr.submit_task(task, TaskJob::MotionRender(options))?;
+    let _ = db;
+    Ok(task_id)
 }
 
 #[tauri::command]
-pub fn export_remotion_project(
-    composition_json: String,
-) -> Result<String, AppError> {
+pub fn export_remotion_project(composition_json: String) -> Result<String, AppError> {
     let composition: MotionComposition = serde_json::from_str(&composition_json)
         .map_err(|e| AppError::Creative(format!("JSON inválido: {}", e)))?;
     let tsx = MotionEngine::export_to_remotion_tsx(&composition);
@@ -638,6 +727,33 @@ fn get_default_creative_templates() -> Vec<CreativeTemplate> {
     ]
 }
 
+#[cfg(test)]
+mod creative_asset_storage_tests {
+    use super::copy_asset_to_root;
+    use std::fs;
+    use uuid::Uuid;
+
+    #[test]
+    fn imported_asset_is_copied_into_managed_asset_storage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let sandbox =
+            std::env::temp_dir().join(format!("toolsondesk-asset-copy-{}", Uuid::new_v4()));
+        let source_dir = sandbox.join("source");
+        let managed_root = sandbox.join("data").join("assets");
+        fs::create_dir_all(&source_dir)?;
+        let source = source_dir.join("user-selected.png");
+        fs::write(&source, b"asset bytes")?;
+
+        let managed = copy_asset_to_root(&source, &managed_root, &Uuid::new_v4().to_string())?;
+        assert!(managed.starts_with(&managed_root));
+        assert_ne!(managed, source);
+        assert_eq!(fs::read(&managed)?, b"asset bytes");
+
+        fs::remove_dir_all(sandbox)?;
+        Ok(())
+    }
+}
+
 // --------------------------------------------------------------------------
 // SUBSCRIPTION AGENT ENGINES & IMAGE STUDIO 2.0 COMMANDS
 // --------------------------------------------------------------------------
@@ -653,9 +769,7 @@ pub async fn get_agent_engine_status(agent_id: String) -> Result<AgentInfo, AppE
 }
 
 #[tauri::command]
-pub async fn execute_agent_prompt(
-    payload: ExecuteAgentPromptPayload,
-) -> Result<String, AppError> {
+pub async fn execute_agent_prompt(payload: ExecuteAgentPromptPayload) -> Result<String, AppError> {
     AgentManager::execute_prompt(
         &payload.agent_id,
         &payload.prompt,
@@ -704,7 +818,9 @@ pub fn inspect_reference_file(
     };
 
     let agent = agent_id.as_deref().unwrap_or("codex");
-    let model = model_id.as_deref().unwrap_or("black-forest-labs/flux.1-schnell");
+    let model = model_id
+        .as_deref()
+        .unwrap_or("black-forest-labs/flux.1-schnell");
 
     ReferenceEngine::inspect_reference_file(path, purp, agent, model)
 }
@@ -716,7 +832,9 @@ pub fn inspect_reference_files_batch(
     model_id: Option<String>,
 ) -> Result<Vec<ProcessedReference>, AppError> {
     let agent = agent_id.as_deref().unwrap_or("codex");
-    let model = model_id.as_deref().unwrap_or("black-forest-labs/flux.1-schnell");
+    let model = model_id
+        .as_deref()
+        .unwrap_or("black-forest-labs/flux.1-schnell");
 
     let mapped: Vec<(String, ReferencePurpose)> = items
         .into_iter()
@@ -755,7 +873,8 @@ pub fn get_generation_metadata_by_output(
                 if let Ok(opts) = serde_json::from_str::<NvidiaImageGenOptions>(param_str) {
                     if let Some(refs) = opts.references {
                         if !refs.is_empty() {
-                            operation = "Síntese Visual Guiada por Referências Multimodais".to_string();
+                            operation =
+                                "Síntese Visual Guiada por Referências Multimodais".to_string();
                         }
                         references = refs;
                     }
@@ -810,9 +929,17 @@ pub async fn edit_image_asset(
 
     if options.output_path.is_none() {
         let src_p = Path::new(&options.source_path);
-        let stem = src_p.file_stem().and_then(|s| s.to_str()).unwrap_or("edited");
+        let stem = src_p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("edited");
         let ext = options.output_format.as_deref().unwrap_or("png");
-        let filename = format!("{}_edited_{}.{}", stem, chrono::Utc::now().timestamp_millis(), ext);
+        let filename = format!(
+            "{}_edited_{}.{}",
+            stem,
+            chrono::Utc::now().timestamp_millis(),
+            ext
+        );
         options.output_path = Some(output_dir.join(filename).to_string_lossy().to_string());
     }
 
@@ -833,11 +960,13 @@ pub async fn edit_image_asset(
         width: Some(result.width),
         height: Some(result.height),
         duration_sec: None,
-        mime_type: Some(if result.output_path.ends_with(".jpg") || result.output_path.ends_with(".jpeg") {
-            "image/jpeg".into()
-        } else {
-            "image/png".into()
-        }),
+        mime_type: Some(
+            if result.output_path.ends_with(".jpg") || result.output_path.ends_with(".jpeg") {
+                "image/jpeg".into()
+            } else {
+                "image/png".into()
+            },
+        ),
         created_at: chrono::Utc::now().to_rfc3339(),
     };
     let _ = db.insert_creative_asset(&asset);
@@ -854,7 +983,8 @@ pub fn add_asset_to_motion_composition(
     let mut comp: MotionComposition = serde_json::from_str(&composition_json)
         .map_err(|e| AppError::InvalidInput(format!("Composição inválida: {}", e)))?;
 
-    let file_name = Path::new(&asset_path)
+    let managed_asset = ensure_managed_asset(Path::new(&asset_path))?;
+    let file_name = managed_asset
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("imagem");
@@ -863,7 +993,7 @@ pub fn add_asset_to_motion_composition(
         id: format!("layer-img-{}", uuid::Uuid::new_v4().simple()),
         layer_type: "image".into(),
         name: format!("Imagem: {}", file_name),
-        content: asset_path,
+        content: managed_asset.to_string_lossy().to_string(),
         start_time: 0.0,
         duration_sec: comp.duration_sec,
         x: 0.5,
@@ -874,8 +1004,11 @@ pub fn add_asset_to_motion_composition(
         scale: 1.0,
         rotation: 0.0,
         color: "#ffffff".into(),
+        asset_id: None,
         font_size: None,
         font_family: None,
+        font_weight: None,
+        text_align: None,
         animation: Some(MotionAnimation {
             effect: animation_effect.unwrap_or_else(|| "zoom_in".into()),
             easing: "ease_in_out".into(),
@@ -890,6 +1023,7 @@ pub fn add_asset_to_motion_composition(
         border_color: None,
         gradient: None,
         shadow: None,
+        component_data: None,
     };
 
     if comp.scenes.is_empty() {
@@ -904,8 +1038,9 @@ pub fn add_asset_to_motion_composition(
         comp.scenes[0].layers.push(layer);
     }
 
-    serde_json::to_string(&comp)
-        .map_err(|e| AppError::Internal(format!("Falha ao serializar composição atualizada: {}", e)))
+    serde_json::to_string(&comp).map_err(|e| {
+        AppError::Internal(format!("Falha ao serializar composição atualizada: {}", e))
+    })
 }
 
 // --------------------------------------------------------------------------
@@ -925,11 +1060,10 @@ pub async fn generate_motion_plan(
 }
 
 #[tauri::command]
-pub fn convert_plan_to_composition(
-    plan_json: String,
-) -> Result<String, AppError> {
-    let plan: crate::engines::motion_director::MotionDirectorPlan = serde_json::from_str(&plan_json)
-        .map_err(|e| AppError::InvalidInput(format!("Invalid plan JSON: {}", e)))?;
+pub fn convert_plan_to_composition(plan_json: String) -> Result<String, AppError> {
+    let plan: crate::engines::motion_director::MotionDirectorPlan =
+        serde_json::from_str(&plan_json)
+            .map_err(|e| AppError::InvalidInput(format!("Invalid plan JSON: {}", e)))?;
     let director = MotionDirector::new();
     let composition = director.plan_to_composition(&plan);
     serde_json::to_string(&composition)

@@ -297,6 +297,44 @@ pub struct OpenCodeStatus {
     pub workspace_path: String,
 }
 
+/// Stable source envelope kept editable independently from generated video artifacts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MotionProjectSource {
+    pub schema_version: u32,
+    pub briefing: String,
+    pub storyboard: Vec<MotionStoryboardScene>,
+    pub scene_graph: MotionComposition,
+    pub assets: Vec<MotionSourceAsset>,
+    pub agent: MotionAgentSource,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MotionStoryboardScene {
+    pub id: String,
+    pub title: String,
+    pub start_time: f32,
+    pub duration_sec: f32,
+    pub narration: Option<String>,
+    pub visual_description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MotionSourceAsset {
+    pub id: String,
+    pub name: String,
+    pub file_path: String,
+    pub mime_type: String,
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MotionAgentSource {
+    pub id: String,
+    pub name: String,
+    pub model: Option<String>,
+    pub skill: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MotionComposition {
     pub id: String,
@@ -357,8 +395,14 @@ pub struct MotionLayer {
     pub scale: f32,
     pub rotation: f32,
     pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<String>,
     pub font_size: Option<f32>,
     pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_weight: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_align: Option<String>,
     pub animation: Option<MotionAnimation>,
     pub z_index: i32,
     // Extended style properties (from LayerPlan conversion)
@@ -370,6 +414,8 @@ pub struct MotionLayer {
     pub shadow: Option<ShadowPlan>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component_data: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -391,8 +437,10 @@ pub struct MotionAudioTrack {
 pub struct RenderMotionOptions {
     pub project_id: Option<String>,
     pub composition_json: String,
+    #[serde(default)]
+    pub source_json: Option<String>,
     pub output_filename: String,
-    pub format: String, // "mp4", "webm", "png_sequence"
+    pub format: String,  // "mp4", "webm", "png_sequence"
     pub quality: String, // "standard", "high", "ultra"
 }
 
@@ -438,7 +486,7 @@ pub struct CreativeBriefing {
     pub goal: String,
     pub niche: String,
     pub tone: String,
-    pub format: String,      // "reels", "story", "feed", "youtube", "ads", "brand"
+    pub format: String, // "reels", "story", "feed", "youtube", "ads", "brand"
     pub headline: String,
     pub offer: String,
     pub duration_sec: f32,

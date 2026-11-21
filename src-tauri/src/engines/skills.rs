@@ -72,7 +72,15 @@ impl SkillManager {
             let tools_yaml = serde_json::to_string(&skill.tools).unwrap_or_else(|_| "[]".into());
             let content = format!(
                 "---\nname: {}\ndisplay_name: \"{}\"\ndescription: \"{}\"\ncategory: {}\nversion: {}\ntools: {}\nlimitations: \"{}\"\nlicense: {}\n---\n\n{}",
-                skill.name, skill.display_name, skill.description, skill.category, skill.version, tools_yaml, skill.limitations, skill.license, skill.content_md
+                skill.name,
+                skill.display_name,
+                skill.description,
+                skill.category,
+                skill.version,
+                tools_yaml,
+                skill.limitations,
+                skill.license,
+                skill.content_md
             );
 
             let _ = std::fs::write(skill_file, content);

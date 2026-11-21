@@ -1,7 +1,7 @@
 use crate::domain::{PosterOptions, PosterSpec};
 use crate::error::{AppError, AppResult};
-use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
 use std::fs::File;
 use std::io::{BufWriter, Cursor, Write};
@@ -31,7 +31,11 @@ impl<W: Write> CountingWriter<W> {
 pub struct PosterEngine;
 
 impl PosterEngine {
-    pub fn parse_paper_dimensions(paper: &str, custom_w: Option<f64>, custom_h: Option<f64>) -> (f64, f64) {
+    pub fn parse_paper_dimensions(
+        paper: &str,
+        custom_w: Option<f64>,
+        custom_h: Option<f64>,
+    ) -> (f64, f64) {
         match paper {
             "A3" => (297.0, 420.0),
             "Letter" => (215.9, 279.4),
@@ -67,14 +71,13 @@ impl PosterEngine {
 
         let (img_w, img_h) = img.dimensions();
         if img_w == 0 || img_h == 0 {
-            return Err(AppError::InvalidInput("Dimensões da imagem inválidas".into()));
+            return Err(AppError::InvalidInput(
+                "Dimensões da imagem inválidas".into(),
+            ));
         }
 
-        let (mut pw, mut ph) = Self::parse_paper_dimensions(
-            &options.paper,
-            options.custom_w_mm,
-            options.custom_h_mm,
-        );
+        let (mut pw, mut ph) =
+            Self::parse_paper_dimensions(&options.paper, options.custom_w_mm, options.custom_h_mm);
 
         if options.orientation == "Paisagem" {
             std::mem::swap(&mut pw, &mut ph);
@@ -104,7 +107,11 @@ impl PosterEngine {
 
         let dpi = (img_w as f64 / (total_w_mm / 25.4)).round() as u32;
         let low_dpi = dpi < 100;
-        let human_scale_ratio = if total_h_mm > 0.0 { 1800.0 / total_h_mm } else { 1.0 };
+        let human_scale_ratio = if total_h_mm > 0.0 {
+            1800.0 / total_h_mm
+        } else {
+            1.0
+        };
 
         Ok(PosterSpec {
             paper_w_mm: pw,
@@ -155,7 +162,8 @@ impl PosterEngine {
         let contrast = options.contrast.unwrap_or(0.0).clamp(-100.0, 100.0);
         let brightness = options.brightness.unwrap_or(0.0).clamp(-100.0, 100.0);
 
-        let contrast_factor = (259.0 * (contrast as f32 + 255.0)) / (255.0 * (259.0 - contrast as f32));
+        let contrast_factor =
+            (259.0 * (contrast as f32 + 255.0)) / (255.0 * (259.0 - contrast as f32));
         let brightness_offset = brightness as f32 * 2.55;
 
         match effect {
@@ -164,9 +172,15 @@ impl PosterEngine {
                 if contrast != 0.0 || brightness != 0.0 {
                     let mut adjusted = RgbImage::new(rgb.width(), rgb.height());
                     for (x, y, pixel) in rgb.enumerate_pixels() {
-                        let r = ((contrast_factor * (pixel[0] as f32 - 128.0) + 128.0) + brightness_offset).clamp(0.0, 255.0) as u8;
-                        let g = ((contrast_factor * (pixel[1] as f32 - 128.0) + 128.0) + brightness_offset).clamp(0.0, 255.0) as u8;
-                        let b = ((contrast_factor * (pixel[2] as f32 - 128.0) + 128.0) + brightness_offset).clamp(0.0, 255.0) as u8;
+                        let r = ((contrast_factor * (pixel[0] as f32 - 128.0) + 128.0)
+                            + brightness_offset)
+                            .clamp(0.0, 255.0) as u8;
+                        let g = ((contrast_factor * (pixel[1] as f32 - 128.0) + 128.0)
+                            + brightness_offset)
+                            .clamp(0.0, 255.0) as u8;
+                        let b = ((contrast_factor * (pixel[2] as f32 - 128.0) + 128.0)
+                            + brightness_offset)
+                            .clamp(0.0, 255.0) as u8;
                         adjusted.put_pixel(x, y, Rgb([r, g, b]));
                     }
                     DynamicImage::ImageRgb8(adjusted)
@@ -178,7 +192,9 @@ impl PosterEngine {
                 let gray = img.to_luma8();
                 let mut adjusted = RgbImage::new(gray.width(), gray.height());
                 for (x, y, pixel) in gray.enumerate_pixels() {
-                    let val = ((contrast_factor * (pixel[0] as f32 - 128.0) + 128.0) + brightness_offset).clamp(0.0, 255.0) as u8;
+                    let val = ((contrast_factor * (pixel[0] as f32 - 128.0) + 128.0)
+                        + brightness_offset)
+                        .clamp(0.0, 255.0) as u8;
                     adjusted.put_pixel(x, y, Rgb([val, val, val]));
                 }
                 DynamicImage::ImageRgb8(adjusted)
@@ -188,7 +204,8 @@ impl PosterEngine {
                 let mut out = RgbImage::new(gray.width(), gray.height());
                 for (x, y, pixel) in gray.enumerate_pixels() {
                     let mut lum = pixel[0] as f32;
-                    lum = ((contrast_factor * (lum - 128.0) + 128.0) + brightness_offset).clamp(0.0, 255.0);
+                    lum = ((contrast_factor * (lum - 128.0) + 128.0) + brightness_offset)
+                        .clamp(0.0, 255.0);
                     let is_dot = if invert { lum >= 128.0 } else { lum < 128.0 };
                     let c = if is_dot { dot_color } else { bg_color };
                     out.put_pixel(x, y, Rgb([c.0, c.1, c.2]));
@@ -233,13 +250,17 @@ impl PosterEngine {
                 let pitch_mm = options.dot_pitch_mm.unwrap_or(4.0).clamp(1.5, 20.0);
                 let (src_w, src_h) = img.dimensions();
 
-                let grid_cols = ((target_w as f64 / (pitch_mm * 3.7795)).round() as u32).clamp(10, 240);
-                let grid_rows = (((grid_cols as f64 * src_h as f64) / src_w as f64).round() as u32).clamp(10, 240);
+                let grid_cols =
+                    ((target_w as f64 / (pitch_mm * 3.7795)).round() as u32).clamp(10, 240);
+                let grid_rows = (((grid_cols as f64 * src_h as f64) / src_w as f64).round() as u32)
+                    .clamp(10, 240);
 
                 let cell_w = target_w as f64 / grid_cols as f64;
                 let cell_h = target_h as f64 / grid_rows as f64;
-                let max_radius = (cell_w.min(cell_h) / 2.0) * options.max_dot_size.unwrap_or(0.95).clamp(0.1, 1.0);
-                let min_radius = (cell_w.min(cell_h) / 2.0) * options.min_dot_size.unwrap_or(0.05).clamp(0.0, 0.5);
+                let max_radius = (cell_w.min(cell_h) / 2.0)
+                    * options.max_dot_size.unwrap_or(0.95).clamp(0.1, 1.0);
+                let min_radius = (cell_w.min(cell_h) / 2.0)
+                    * options.min_dot_size.unwrap_or(0.05).clamp(0.0, 0.5);
 
                 let mut out = RgbImage::new(target_w, target_h);
                 // Fill background
@@ -255,10 +276,16 @@ impl PosterEngine {
                         let cy = (gy as f64 + 0.5) * cell_h;
 
                         // Sample source image in this grid cell
-                        let src_x_start = ((gx as f64 / grid_cols as f64) * src_w as f64).floor() as u32;
-                        let src_x_end = (((gx + 1) as f64 / grid_cols as f64) * src_w as f64).ceil().min(src_w as f64) as u32;
-                        let src_y_start = ((gy as f64 / grid_rows as f64) * src_h as f64).floor() as u32;
-                        let src_y_end = (((gy + 1) as f64 / grid_rows as f64) * src_h as f64).ceil().min(src_h as f64) as u32;
+                        let src_x_start =
+                            ((gx as f64 / grid_cols as f64) * src_w as f64).floor() as u32;
+                        let src_x_end = (((gx + 1) as f64 / grid_cols as f64) * src_w as f64)
+                            .ceil()
+                            .min(src_w as f64) as u32;
+                        let src_y_start =
+                            ((gy as f64 / grid_rows as f64) * src_h as f64).floor() as u32;
+                        let src_y_end = (((gy + 1) as f64 / grid_rows as f64) * src_h as f64)
+                            .ceil()
+                            .min(src_h as f64) as u32;
 
                         let mut sum_r = 0u64;
                         let mut sum_g = 0u64;
@@ -286,7 +313,8 @@ impl PosterEngine {
                         let avg_b = (sum_b / count) as f32;
 
                         let mut lum = (0.2126 * avg_r + 0.7152 * avg_g + 0.0722 * avg_b) / 255.0;
-                        lum = ((contrast_factor * (lum - 0.5) + 0.5) + (brightness_offset / 255.0)).clamp(0.0, 1.0);
+                        lum = ((contrast_factor * (lum - 0.5) + 0.5) + (brightness_offset / 255.0))
+                            .clamp(0.0, 1.0);
 
                         let darkness = if invert { lum } else { 1.0 - lum };
                         let radius = min_radius + (max_radius - min_radius) * (darkness as f64);
@@ -296,9 +324,15 @@ impl PosterEngine {
                         }
 
                         let active_dot_color = if is_color {
-                            let r = ((contrast_factor * (avg_r - 128.0) + 128.0) + brightness_offset).clamp(0.0, 255.0) as u8;
-                            let g = ((contrast_factor * (avg_g - 128.0) + 128.0) + brightness_offset).clamp(0.0, 255.0) as u8;
-                            let b = ((contrast_factor * (avg_b - 128.0) + 128.0) + brightness_offset).clamp(0.0, 255.0) as u8;
+                            let r = ((contrast_factor * (avg_r - 128.0) + 128.0)
+                                + brightness_offset)
+                                .clamp(0.0, 255.0) as u8;
+                            let g = ((contrast_factor * (avg_g - 128.0) + 128.0)
+                                + brightness_offset)
+                                .clamp(0.0, 255.0) as u8;
+                            let b = ((contrast_factor * (avg_b - 128.0) + 128.0)
+                                + brightness_offset)
+                                .clamp(0.0, 255.0) as u8;
                             (r, g, b)
                         } else {
                             dot_color
@@ -313,7 +347,15 @@ impl PosterEngine {
 
                             for py in min_y..=max_y {
                                 for px in min_x..=max_x {
-                                    out.put_pixel(px, py, Rgb([active_dot_color.0, active_dot_color.1, active_dot_color.2]));
+                                    out.put_pixel(
+                                        px,
+                                        py,
+                                        Rgb([
+                                            active_dot_color.0,
+                                            active_dot_color.1,
+                                            active_dot_color.2,
+                                        ]),
+                                    );
                                 }
                             }
                         } else {
@@ -333,15 +375,29 @@ impl PosterEngine {
                                     let dist_sq = dx * dx + dy * dy;
 
                                     if dist_sq <= r_inner_sq {
-                                        out.put_pixel(px, py, Rgb([active_dot_color.0, active_dot_color.1, active_dot_color.2]));
+                                        out.put_pixel(
+                                            px,
+                                            py,
+                                            Rgb([
+                                                active_dot_color.0,
+                                                active_dot_color.1,
+                                                active_dot_color.2,
+                                            ]),
+                                        );
                                     } else if dist_sq <= r_sq {
                                         // Anti-aliased boundary blend
                                         let dist = dist_sq.sqrt();
                                         let blend = (radius + 0.75 - dist).clamp(0.0, 1.0);
                                         let bg = bg_color;
-                                        let r = (active_dot_color.0 as f64 * blend + bg.0 as f64 * (1.0 - blend)) as u8;
-                                        let g = (active_dot_color.1 as f64 * blend + bg.1 as f64 * (1.0 - blend)) as u8;
-                                        let b = (active_dot_color.2 as f64 * blend + bg.2 as f64 * (1.0 - blend)) as u8;
+                                        let r = (active_dot_color.0 as f64 * blend
+                                            + bg.0 as f64 * (1.0 - blend))
+                                            as u8;
+                                        let g = (active_dot_color.1 as f64 * blend
+                                            + bg.1 as f64 * (1.0 - blend))
+                                            as u8;
+                                        let b = (active_dot_color.2 as f64 * blend
+                                            + bg.2 as f64 * (1.0 - blend))
+                                            as u8;
                                         out.put_pixel(px, py, Rgb([r, g, b]));
                                     }
                                 }
@@ -379,9 +435,15 @@ impl PosterEngine {
         let (src_w, src_h) = img.dimensions();
         let max_dim = 700u32;
         let (thumb_w, thumb_h) = if src_w > src_h {
-            (max_dim, ((max_dim as f64 * src_h as f64) / src_w as f64).round() as u32)
+            (
+                max_dim,
+                ((max_dim as f64 * src_h as f64) / src_w as f64).round() as u32,
+            )
         } else {
-            (((max_dim as f64 * src_w as f64) / src_h as f64).round() as u32, max_dim)
+            (
+                ((max_dim as f64 * src_w as f64) / src_h as f64).round() as u32,
+                max_dim,
+            )
         };
 
         let downscaled = img.resize(thumb_w, thumb_h, image::imageops::FilterType::Triangle);
@@ -397,10 +459,7 @@ impl PosterEngine {
         Ok(format!("data:image/jpeg;base64,{}", b64))
     }
 
-    pub fn generate_pdf<F>(
-        options: &PosterOptions,
-        progress_cb: F,
-    ) -> AppResult<String>
+    pub fn generate_pdf<F>(options: &PosterOptions, progress_cb: F) -> AppResult<String>
     where
         F: Fn(f64),
     {
@@ -428,11 +487,8 @@ impl PosterEngine {
 
         progress_cb(0.12);
 
-        let (mut pw_mm, mut ph_mm) = Self::parse_paper_dimensions(
-            &options.paper,
-            options.custom_w_mm,
-            options.custom_h_mm,
-        );
+        let (mut pw_mm, mut ph_mm) =
+            Self::parse_paper_dimensions(&options.paper, options.custom_w_mm, options.custom_h_mm);
 
         if options.orientation == "Paisagem" {
             std::mem::swap(&mut pw_mm, &mut ph_mm);
@@ -468,9 +524,15 @@ impl PosterEngine {
             // Render at high resolution based on target dimensions (capped for memory efficiency)
             let max_target_dim = 3600u32;
             let (render_w, render_h) = if src_w >= src_h {
-                (max_target_dim, ((max_target_dim as f64 * src_h as f64) / src_w as f64).round() as u32)
+                (
+                    max_target_dim,
+                    ((max_target_dim as f64 * src_h as f64) / src_w as f64).round() as u32,
+                )
             } else {
-                (((max_target_dim as f64 * src_w as f64) / src_h as f64).round() as u32, max_target_dim)
+                (
+                    ((max_target_dim as f64 * src_w as f64) / src_h as f64).round() as u32,
+                    max_target_dim,
+                )
             };
             Self::apply_artistic_effect(&raw_img, options, render_w, render_h)
         };
@@ -513,10 +575,14 @@ impl PosterEngine {
                 let sheet_y_start = r as f64 * sh_mm;
                 let sheet_y_end = sheet_y_start + ch_mm;
 
-                let px_start_x = (((sheet_x_start / total_w_mm) * img_w as f64).round() as u32).min(img_w);
-                let px_end_x = (((sheet_x_end / total_w_mm) * img_w as f64).round() as u32).min(img_w);
-                let px_start_y = (((sheet_y_start / total_h_mm) * img_h as f64).round() as u32).min(img_h);
-                let px_end_y = (((sheet_y_end / total_h_mm) * img_h as f64).round() as u32).min(img_h);
+                let px_start_x =
+                    (((sheet_x_start / total_w_mm) * img_w as f64).round() as u32).min(img_w);
+                let px_end_x =
+                    (((sheet_x_end / total_w_mm) * img_w as f64).round() as u32).min(img_w);
+                let px_start_y =
+                    (((sheet_y_start / total_h_mm) * img_h as f64).round() as u32).min(img_h);
+                let px_end_y =
+                    (((sheet_y_end / total_h_mm) * img_h as f64).round() as u32).min(img_h);
 
                 let slice_w = (px_end_x.saturating_sub(px_start_x)).max(1);
                 let slice_h = (px_end_y.saturating_sub(px_start_y)).max(1);
@@ -527,7 +593,9 @@ impl PosterEngine {
                 let mut cursor = Cursor::new(&mut jpeg_bytes);
                 cropped
                     .write_to(&mut cursor, ImageFormat::Jpeg)
-                    .map_err(|e| AppError::Image(format!("Falha ao codificar fatia JPEG: {}", e)))?;
+                    .map_err(|e| {
+                        AppError::Image(format!("Falha ao codificar fatia JPEG: {}", e))
+                    })?;
 
                 let page_label = format!("{} (Linha {}, Coluna {})", current_page, r + 1, c + 1);
 
@@ -562,7 +630,10 @@ impl PosterEngine {
 
             let img_header = format!(
                 "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
-                img_id, sw, sh, jpeg_data.len()
+                img_id,
+                sw,
+                sh,
+                jpeg_data.len()
             );
             writer.write_bytes(img_header.as_bytes())?;
             writer.write_bytes(&jpeg_data)?;
@@ -590,14 +661,38 @@ impl PosterEngine {
                     {:.3} {:.3} m {:.3} {:.3} l S\n{:.3} {:.3} m {:.3} {:.3} l S\n\
                     {:.3} {:.3} m {:.3} {:.3} l S\n{:.3} {:.3} m {:.3} {:.3} l S\n\
                     {:.3} {:.3} m {:.3} {:.3} l S\n{:.3} {:.3} m {:.3} {:.3} l S\n",
-                    x0, y0, x0 + tick, y0,
-                    x0, y0, x0, y0 + tick,
-                    x0, y1, x0 + tick, y1,
-                    x0, y1, x0, y1 - tick,
-                    x1, y1, x1 - tick, y1,
-                    x1, y1, x1, y1 - tick,
-                    x1, y0, x1 - tick, y0,
-                    x1, y0, x1, y0 + tick
+                    x0,
+                    y0,
+                    x0 + tick,
+                    y0,
+                    x0,
+                    y0,
+                    x0,
+                    y0 + tick,
+                    x0,
+                    y1,
+                    x0 + tick,
+                    y1,
+                    x0,
+                    y1,
+                    x0,
+                    y1 - tick,
+                    x1,
+                    y1,
+                    x1 - tick,
+                    y1,
+                    x1,
+                    y1,
+                    x1,
+                    y1 - tick,
+                    x1,
+                    y0,
+                    x1 - tick,
+                    y0,
+                    x1,
+                    y0,
+                    x1,
+                    y0 + tick
                 );
                 stream_content.extend_from_slice(marks.as_bytes());
             }

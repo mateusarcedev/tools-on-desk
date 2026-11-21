@@ -1,14 +1,12 @@
-use toolsondesk_lib::domain::{
-    MotionComposition, MotionLayer, MotionScene, RenderMotionOptions,
-};
-use toolsondesk_lib::engines::motion_director::{
-    LayerPlan, LayerType, MotionDirector, MotionDirectorPlan,
-    MotionProjectPlan, ScenePlan, StylePlan, TransformPlan, TypographyPlan,
-};
-use toolsondesk_lib::engines::WebRenderer;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use toolsondesk_lib::domain::{MotionComposition, MotionLayer, MotionScene, RenderMotionOptions};
+use toolsondesk_lib::engines::WebRenderer;
+use toolsondesk_lib::engines::motion_director::{
+    LayerPlan, LayerType, MotionDirector, MotionDirectorPlan, MotionProjectPlan, ScenePlan,
+    StylePlan, TransformPlan, TypographyPlan,
+};
 
 /// 1. Falha explicitamente quando uma composição com camadas produz frames uniformemente pretos.
 #[tokio::test]
@@ -31,6 +29,10 @@ async fn test_regression_black_frame_detection() -> Result<(), Box<dyn std::erro
             duration_sec: 1.0,
             layers: vec![
                 MotionLayer {
+                    asset_id: None,
+                    font_weight: None,
+                    text_align: None,
+                    component_data: None,
                     id: "mint-card".to_string(),
                     layer_type: "shape".to_string(),
                     component_type: Some("featurecard".to_string()),
@@ -58,6 +60,10 @@ async fn test_regression_black_frame_detection() -> Result<(), Box<dyn std::erro
                     z_index: 1,
                 },
                 MotionLayer {
+                    asset_id: None,
+                    font_weight: None,
+                    text_align: None,
+                    component_data: None,
                     id: "mint-counter".to_string(),
                     layer_type: "text".to_string(),
                     component_type: Some("progresscounter".to_string()),
@@ -97,6 +103,7 @@ async fn test_regression_black_frame_detection() -> Result<(), Box<dyn std::erro
     let output_path = WebRenderer::render_to_mp4(
         &RenderMotionOptions {
             project_id: None,
+            source_json: None,
             composition_json: comp_json,
             output_filename: "anti_black_frame.mp4".to_string(),
             format: "mp4".to_string(),
@@ -105,29 +112,48 @@ async fn test_regression_black_frame_detection() -> Result<(), Box<dyn std::erro
         temp_dir,
         cancel_token,
         |_| {},
-    ).await?;
+    )
+    .await?;
 
     // Extract middle frame
     let frame_png = temp_dir.join("mid_frame.png");
     let status = std::process::Command::new("ffmpeg")
-        .args(["-y", "-ss", "0.5", "-i", &output_path, "-vframes", "1", frame_png.to_str().unwrap()])
+        .args([
+            "-y",
+            "-ss",
+            "0.5",
+            "-i",
+            &output_path,
+            "-vframes",
+            "1",
+            frame_png.to_str().unwrap(),
+        ])
         .status()?;
     assert!(status.success());
 
     // Compute average luminance using ffprobe / ffmpeg signalstats
     let stat = std::process::Command::new("ffprobe")
         .args([
-            "-v", "error",
-            "-f", "lavfi",
-            "-i", &format!("movie={},signalstats", frame_png.to_str().unwrap()),
-            "-show_entries", "frame_tags=lavfi.signalstats.YAVG",
-            "-of", "default=noprint_wrappers=1:nokey=1",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("movie={},signalstats", frame_png.to_str().unwrap()),
+            "-show_entries",
+            "frame_tags=lavfi.signalstats.YAVG",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
         ])
         .output()?;
     let yavg_str = String::from_utf8_lossy(&stat.stdout).trim().to_string();
     let yavg: f64 = yavg_str.parse().unwrap_or(0.0);
     println!("Luminância média do frame (YAVG): {:.2}", yavg);
-    assert!(yavg > 18.0, "O frame não pode ser uniformemente preto! YAVG obtido: {}", yavg);
+    assert!(
+        yavg > 18.0,
+        "O frame não pode ser uniformemente preto! YAVG obtido: {}",
+        yavg
+    );
 
     Ok(())
 }
@@ -192,21 +218,35 @@ fn test_regression_no_dropped_components() {
                     start_time: 0.0,
                     duration_sec: 2.0,
                     transform: TransformPlan {
-                        x: 0.1, y: 0.1, width: 0.8, height: 0.8,
-                        rotation: 0.0, scale: 1.0, opacity: 1.0,
-                        anchor_x: 0.5, anchor_y: 0.5,
+                        x: 0.1,
+                        y: 0.1,
+                        width: 0.8,
+                        height: 0.8,
+                        rotation: 0.0,
+                        scale: 1.0,
+                        opacity: 1.0,
+                        anchor_x: 0.5,
+                        anchor_y: 0.5,
                     },
                     style: StylePlan {
                         color: "#F3F4F6".to_string(),
                         background_color: None,
-                        font_size: None, font_family: None, font_weight: None,
-                        text_align: None, line_height: None, letter_spacing: None,
-                        border_radius: None, border_width: None, border_color: None,
-                        shadow: None, gradient: None,
+                        font_size: None,
+                        font_family: None,
+                        font_weight: None,
+                        text_align: None,
+                        line_height: None,
+                        letter_spacing: None,
+                        border_radius: None,
+                        border_width: None,
+                        border_color: None,
+                        shadow: None,
+                        gradient: None,
                     },
                     animation: None,
                     z_index: 1,
                     component_type: None, // Deve ser inferido pelo nome
+                    component_data: None,
                 }],
                 transition_in: None,
                 transition_out: None,
@@ -242,7 +282,8 @@ fn test_regression_no_dropped_components() {
 
 /// 3. Falha explicitamente se uma tarefa cancelada continuar renderizando.
 #[tokio::test]
-async fn test_regression_cancellation_stops_render_and_cleans_up() -> Result<(), Box<dyn std::error::Error>> {
+async fn test_regression_cancellation_stops_render_and_cleans_up()
+-> Result<(), Box<dyn std::error::Error>> {
     println!(">>> Teste de Regressão 3: Cancelamento de Renderização");
 
     let comp = MotionComposition {
@@ -274,6 +315,7 @@ async fn test_regression_cancellation_stops_render_and_cleans_up() -> Result<(),
     let result = WebRenderer::render_to_mp4(
         &RenderMotionOptions {
             project_id: None,
+            source_json: None,
             composition_json: comp_json,
             output_filename: "cancel.mp4".to_string(),
             format: "mp4".to_string(),
@@ -282,10 +324,14 @@ async fn test_regression_cancellation_stops_render_and_cleans_up() -> Result<(),
         temp_dir,
         cancel_token,
         |_| {},
-    ).await;
+    )
+    .await;
 
     // Deve retornar Erro indicando cancelamento
-    assert!(result.is_err(), "Renderizador não deve prosseguir quando token de cancelamento estiver ativo");
+    assert!(
+        result.is_err(),
+        "Renderizador não deve prosseguir quando token de cancelamento estiver ativo"
+    );
     let err_msg = result.err().unwrap().to_string();
     assert!(
         err_msg.to_lowercase().contains("cancel"),
@@ -298,7 +344,8 @@ async fn test_regression_cancellation_stops_render_and_cleans_up() -> Result<(),
 
 /// 4. Falha explicitamente se a duração final ultrapassar a tolerância de um frame (1/FPS).
 #[tokio::test]
-async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn std::error::Error>> {
+async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn std::error::Error>>
+{
     println!(">>> Teste de Regressão 4: Duração Exata e Contagem de Frames");
 
     let comp = MotionComposition {
@@ -316,6 +363,10 @@ async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn 
             start_time: 0.0,
             duration_sec: 2.0,
             layers: vec![MotionLayer {
+                asset_id: None,
+                font_weight: None,
+                text_align: None,
+                component_data: None,
                 id: "text-1".to_string(),
                 layer_type: "text".to_string(),
                 component_type: None,
@@ -323,13 +374,24 @@ async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn 
                 content: "Frame Count Test".to_string(),
                 start_time: 0.0,
                 duration_sec: 2.0,
-                x: 50.0, y: 50.0, width: 200.0, height: 40.0,
-                rotation: 0.0, scale: 1.0, opacity: 1.0,
+                x: 50.0,
+                y: 50.0,
+                width: 200.0,
+                height: 40.0,
+                rotation: 0.0,
+                scale: 1.0,
+                opacity: 1.0,
                 color: "#15F5BA".to_string(),
-                background_color: None, font_size: Some(24.0),
+                background_color: None,
+                font_size: Some(24.0),
                 font_family: Some("Geist".to_string()),
-                border_radius: None, border_width: None, border_color: None,
-                shadow: None, gradient: None, animation: None, z_index: 1,
+                border_radius: None,
+                border_width: None,
+                border_color: None,
+                shadow: None,
+                gradient: None,
+                animation: None,
+                z_index: 1,
             }],
         }],
     };
@@ -344,6 +406,7 @@ async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn 
     let output_path = WebRenderer::render_to_mp4(
         &RenderMotionOptions {
             project_id: None,
+            source_json: None,
             composition_json: comp_json,
             output_filename: "exact_duration.mp4".to_string(),
             format: "mp4".to_string(),
@@ -352,14 +415,19 @@ async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn 
         temp_dir,
         cancel_token,
         |_| {},
-    ).await?;
+    )
+    .await?;
 
     let probe = std::process::Command::new("ffprobe")
         .args([
-            "-v", "error",
-            "-select_streams", "v:0",
-            "-show_entries", "stream=nb_frames:format=duration",
-            "-of", "json",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=nb_frames:format=duration",
+            "-of",
+            "json",
             &output_path,
         ])
         .output()?;
@@ -374,8 +442,14 @@ async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn 
         .unwrap_or(0.0);
 
     println!("Frames gerados: {}, Duração: {:.3}s", frames, dur);
-    assert_eq!(frames, 60, "O vídeo deve ter exatamente 60 frames para 2.0s a 30fps");
-    assert!((dur - 2.0).abs() <= (1.0 / 30.0 + 0.01), "Duração deve estar dentro de 1 frame de tolerância");
+    assert_eq!(
+        frames, 60,
+        "O vídeo deve ter exatamente 60 frames para 2.0s a 30fps"
+    );
+    assert!(
+        (dur - 2.0).abs() <= (1.0 / 30.0 + 0.01),
+        "Duração deve estar dentro de 1 frame de tolerância"
+    );
 
     Ok(())
 }
@@ -401,11 +475,19 @@ fn test_regression_security_path_traversal_blocked() {
             let is_blocked = dangerous.contains("localhost")
                 || dangerous.contains("127.0.0.1")
                 || dangerous.contains("169.254.");
-            assert!(is_blocked, "SSRF URL perigosa não foi bloqueada: {}", dangerous);
+            assert!(
+                is_blocked,
+                "SSRF URL perigosa não foi bloqueada: {}",
+                dangerous
+            );
         } else {
             // Path traversal check
             let contains_traversal = dangerous.contains("..") || dangerous.contains("/etc");
-            assert!(contains_traversal, "Path perigoso deve ser detectado: {}", dangerous);
+            assert!(
+                contains_traversal,
+                "Path perigoso deve ser detectado: {}",
+                dangerous
+            );
         }
     }
 }

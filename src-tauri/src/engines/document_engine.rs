@@ -99,18 +99,15 @@ impl DocumentEngine {
             }
 
             // Extract text snippet
-            let snippet = doc
-                .extract_text(&[num])
-                .ok()
-                .map(|t| {
-                    let cleaned: String = t
-                        .chars()
-                        .filter(|c| !c.is_control() || *c == ' ')
-                        .take(120)
-                        .collect();
-                    total_extracted_chars += cleaned.len();
-                    cleaned
-                });
+            let snippet = doc.extract_text(&[num]).ok().map(|t| {
+                let cleaned: String = t
+                    .chars()
+                    .filter(|c| !c.is_control() || *c == ' ')
+                    .take(120)
+                    .collect();
+                total_extracted_chars += cleaned.len();
+                cleaned
+            });
 
             pages_info.push(PdfPageInfo {
                 page_number: num,
@@ -270,9 +267,8 @@ impl DocumentEngine {
         let target_dir = Path::new(&options.target_dir);
         fs::create_dir_all(target_dir)?;
 
-        let doc = Document::load(source_path).map_err(|e| {
-            AppError::Document(format!("Erro ao ler PDF de origem: {}", e))
-        })?;
+        let doc = Document::load(source_path)
+            .map_err(|e| AppError::Document(format!("Erro ao ler PDF de origem: {}", e)))?;
 
         if doc.is_encrypted() {
             return Err(AppError::Document(
@@ -328,7 +324,8 @@ impl DocumentEngine {
                     // Export each individual selected page
                     for page in page_numbers {
                         let mut page_doc = doc.clone();
-                        let to_delete: Vec<u32> = (1..=total_pages).filter(|&p| p != page).collect();
+                        let to_delete: Vec<u32> =
+                            (1..=total_pages).filter(|&p| p != page).collect();
                         page_doc.delete_pages(&to_delete);
 
                         let out_name = format!("{}_pag_{:03}.pdf", stem, page);
@@ -387,9 +384,8 @@ impl DocumentEngine {
             fs::create_dir_all(parent)?;
         }
 
-        let doc = Document::load(source_path).map_err(|e| {
-            AppError::Document(format!("Erro ao abrir PDF para organizar: {}", e))
-        })?;
+        let doc = Document::load(source_path)
+            .map_err(|e| AppError::Document(format!("Erro ao abrir PDF para organizar: {}", e)))?;
 
         if doc.is_encrypted() {
             return Err(AppError::Document(
@@ -434,7 +430,10 @@ impl DocumentEngine {
             if action.rotation_deg % 360 != 0 {
                 let pages = single_page_doc.get_pages();
                 if let Some(&p_id) = pages.get(&1) {
-                    if let Ok(p_dict) = single_page_doc.get_object_mut(p_id).and_then(|o| o.as_dict_mut()) {
+                    if let Ok(p_dict) = single_page_doc
+                        .get_object_mut(p_id)
+                        .and_then(|o| o.as_dict_mut())
+                    {
                         let cur_rot = p_dict.get(b"Rotate").and_then(|r| r.as_i64()).unwrap_or(0);
                         let final_rot = (cur_rot + action.rotation_deg as i64) % 360;
                         p_dict.set("Rotate", Object::Integer(final_rot));
@@ -544,7 +543,8 @@ impl DocumentEngine {
                 .iter()
                 .filter_map(|(&id, obj)| {
                     if let Ok(dict) = obj.as_dict() {
-                        if dict.get(b"Type").and_then(|t| t.as_name()).unwrap_or(b"") == b"Metadata" {
+                        if dict.get(b"Type").and_then(|t| t.as_name()).unwrap_or(b"") == b"Metadata"
+                        {
                             return Some(id);
                         }
                     }
@@ -557,9 +557,8 @@ impl DocumentEngine {
             }
         }
 
-        doc.save(target_path).map_err(|e| {
-            AppError::Document(format!("Erro ao salvar PDF comprimido: {}", e))
-        })?;
+        doc.save(target_path)
+            .map_err(|e| AppError::Document(format!("Erro ao salvar PDF comprimido: {}", e)))?;
 
         let comp_size = fs::metadata(target_path)?.len();
         let saved_percent = if orig_size > 0 && comp_size < orig_size {
@@ -576,7 +575,8 @@ impl DocumentEngine {
                 pct
             )
         } else {
-            "O arquivo já se encontrava com compressão estrutural máxima (economia de 0%).".to_string()
+            "O arquivo já se encontrava com compressão estrutural máxima (economia de 0%)."
+                .to_string()
         };
 
         Ok(DocumentOperationResult {
@@ -629,7 +629,8 @@ impl DocumentEngine {
                         is_available: true,
                         path: Some(cmd.to_string()),
                         version: Some(ver),
-                        notes: "LibreOffice detectado e pronto para conversão headless.".to_string(),
+                        notes: "LibreOffice detectado e pronto para conversão headless."
+                            .to_string(),
                     };
                 }
             }
@@ -812,13 +813,17 @@ impl DocumentEngine {
 
         for (page_num, paragraphs) in all_pages_text {
             if options.mode == "layout_preserve" && page_num > 1 {
-                docx = docx.add_paragraph(Paragraph::new().add_run(Run::new().add_text(format!("--- Página {} ---", page_num))));
+                docx = docx.add_paragraph(
+                    Paragraph::new()
+                        .add_run(Run::new().add_text(format!("--- Página {} ---", page_num))),
+                );
             }
 
             for p in paragraphs {
                 // Heuristic title detection (short uppercase or bold)
                 if p.len() < 50 && p.chars().all(|c| c.is_uppercase() || !c.is_alphabetic()) {
-                    docx = docx.add_paragraph(Paragraph::new().add_run(Run::new().add_text(p).bold()));
+                    docx =
+                        docx.add_paragraph(Paragraph::new().add_run(Run::new().add_text(p).bold()));
                 } else {
                     docx = docx.add_paragraph(Paragraph::new().add_run(Run::new().add_text(p)));
                 }
@@ -889,9 +894,9 @@ fn parse_page_ranges(range_str: &str, max_pages: u32) -> AppResult<Vec<u32>> {
                 pages.push(p);
             }
         } else {
-            let p: u32 = part
-                .parse()
-                .map_err(|_| AppError::InvalidInput(format!("Número de página inválido: '{}'", part)))?;
+            let p: u32 = part.parse().map_err(|_| {
+                AppError::InvalidInput(format!("Número de página inválido: '{}'", part))
+            })?;
             if p < 1 || p > max_pages {
                 return Err(AppError::InvalidInput(format!(
                     "Página {} fora do intervalo válido (1-{}).",

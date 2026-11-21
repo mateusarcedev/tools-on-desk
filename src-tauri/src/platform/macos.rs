@@ -9,9 +9,9 @@ impl MacOSPlatform {
     /// Returns the standard binary locations on macOS (Homebrew Apple Silicon, Homebrew Intel, MacPorts, System).
     pub fn get_system_binary_dirs() -> Vec<PathBuf> {
         vec![
-            PathBuf::from("/opt/homebrew/bin"),  // Apple Silicon Homebrew
-            PathBuf::from("/usr/local/bin"),     // Intel Homebrew / MacPorts
-            PathBuf::from("/opt/local/bin"),     // MacPorts alternative
+            PathBuf::from("/opt/homebrew/bin"), // Apple Silicon Homebrew
+            PathBuf::from("/usr/local/bin"),    // Intel Homebrew / MacPorts
+            PathBuf::from("/opt/local/bin"),    // MacPorts alternative
             PathBuf::from("/usr/bin"),
             PathBuf::from("/bin"),
         ]

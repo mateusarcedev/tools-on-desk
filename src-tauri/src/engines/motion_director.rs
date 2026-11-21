@@ -1,11 +1,11 @@
+use crate::domain::creative::{GradientPlan, GradientStopPlan, ShadowPlan};
 use crate::domain::{
     CreativeSkill, MotionAnimation, MotionAudioTrack, MotionComposition, MotionLayer, MotionScene,
 };
-use crate::domain::creative::{GradientPlan, GradientStopPlan, ShadowPlan};
+use crate::engines::SkillManager;
 use crate::engines::nvidia::{NVIDIA_CHAT_BASE_URL, NVIDIA_KEY_SECRET_NAME};
-use crate::engines::{SkillManager};
-use crate::utils::vault::SecureVault;
 use crate::error::{AppError, AppResult};
+use crate::utils::vault::SecureVault;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -71,6 +71,8 @@ pub struct LayerPlan {
     pub z_index: i32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub component_data: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -91,10 +93,10 @@ pub enum LayerType {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TransformPlan {
-    pub x: f32,      // 0.0 - 1.0 (relative to width)
-    pub y: f32,      // 0.0 - 1.0 (relative to height)
-    pub width: f32,  // 0.0 - 1.0
-    pub height: f32, // 0.0 - 1.0
+    pub x: f32,        // 0.0 - 1.0 (relative to width)
+    pub y: f32,        // 0.0 - 1.0 (relative to height)
+    pub width: f32,    // 0.0 - 1.0
+    pub height: f32,   // 0.0 - 1.0
     pub rotation: f32, // degrees
     pub scale: f32,
     pub opacity: f32,
@@ -202,10 +204,16 @@ impl MotionDirector {
         if let Some(key) = key_opt {
             let trimmed_key = key.trim();
             if !trimmed_key.is_empty() {
-                match self.generate_with_llm(app_data_dir, briefing, &enabled_skills, trimmed_key).await {
+                match self
+                    .generate_with_llm(app_data_dir, briefing, &enabled_skills, trimmed_key)
+                    .await
+                {
                     Ok(plan) => return Ok(plan),
                     Err(e) => {
-                        eprintln!("[MotionDirector] LLM generation failed: {}, using local fallback", e);
+                        eprintln!(
+                            "[MotionDirector] LLM generation failed: {}, using local fallback",
+                            e
+                        );
                     }
                 }
             }
@@ -280,6 +288,8 @@ OUTPUT FORMAT: You MUST return ONLY valid JSON matching this exact schema:
           "name": "string",
           "content": "string",
           "asset_id": "string|null",
+          "component_type": "MOTION Core component id|null",
+          "component_data": "component-specific JSON object|null",
           "start_time": number,
           "duration_sec": number,
           "transform": {{
@@ -403,7 +413,10 @@ Generate a professional motion design plan now."#,
 
             let resp = client
                 .post(&endpoint)
-                .header(reqwest::header::AUTHORIZATION, format!("Bearer {}", api_key))
+                .header(
+                    reqwest::header::AUTHORIZATION,
+                    format!("Bearer {}", api_key),
+                )
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .json(&payload)
                 .send()
@@ -413,8 +426,9 @@ Generate a professional motion design plan now."#,
                 Ok(r) => {
                     let status = r.status();
                     if status.is_success() {
-                        let body: serde_json::Value = r.json().await
-                            .map_err(|e| AppError::Nvidia(format!("Invalid JSON response: {}", e)))?;
+                        let body: serde_json::Value = r.json().await.map_err(|e| {
+                            AppError::Nvidia(format!("Invalid JSON response: {}", e))
+                        })?;
 
                         if let Some(content) = body
                             .get("choices")
@@ -464,7 +478,8 @@ Generate a professional motion design plan now."#,
         briefing: &MotionBriefing,
         skills: &[&CreativeSkill],
     ) -> AppResult<MotionDirectorPlan> {
-        let (width, height) = Self::parse_aspect_ratio(&briefing.aspect_ratio, briefing.width, briefing.height);
+        let (width, height) =
+            Self::parse_aspect_ratio(&briefing.aspect_ratio, briefing.width, briefing.height);
         let duration = briefing.duration_sec.unwrap_or(15.0);
         let fps = briefing.fps.unwrap_or(30);
         let now = chrono::Utc::now().to_rfc3339();
@@ -474,7 +489,10 @@ Generate a professional motion design plan now."#,
         let total_duration: f32 = scenes.iter().map(|s| s.duration_sec).sum();
 
         let project = MotionProjectPlan {
-            title: briefing.title.clone().unwrap_or_else(|| "Motion Project".to_string()),
+            title: briefing
+                .title
+                .clone()
+                .unwrap_or_else(|| "Motion Project".to_string()),
             concept: briefing.prompt.clone(),
             style: briefing.style.clone(),
             width,
@@ -482,7 +500,12 @@ Generate a professional motion design plan now."#,
             fps,
             duration_sec: total_duration,
             background_color: "#0B0F10".to_string(),
-            color_palette: vec!["#0B0F10".to_string(), "#141A1C".to_string(), "#15F5BA".to_string(), "#F3F4F6".to_string()],
+            color_palette: vec![
+                "#0B0F10".to_string(),
+                "#141A1C".to_string(),
+                "#15F5BA".to_string(),
+                "#F3F4F6".to_string(),
+            ],
             typography: TypographyPlan {
                 primary_font: "Geist".to_string(),
                 secondary_font: "Geist Mono".to_string(),
@@ -500,7 +523,11 @@ Generate a professional motion design plan now."#,
                 created_at: now,
                 generator: "local_fallback".to_string(),
                 skills_used: skills.iter().map(|s| s.name.clone()).collect(),
-                references_used: briefing.references.iter().map(|r| r.file_path.clone()).collect(),
+                references_used: briefing
+                    .references
+                    .iter()
+                    .map(|r| r.file_path.clone())
+                    .collect(),
                 version: "1.0".to_string(),
             },
         })
@@ -534,18 +561,26 @@ Generate a professional motion design plan now."#,
                 visual_cue: config.visual_cue.clone(),
                 camera_movement: config.camera_movement.clone(),
                 layers,
-                transition_in: if idx == 0 { None } else { Some(TransitionPlan {
-                    type_: "fade".to_string(),
-                    duration_sec: 0.5,
-                    easing: "ease_in_out".to_string(),
-                    direction: None,
-                })},
-                transition_out: if idx == scene_configs.len() - 1 { None } else { Some(TransitionPlan {
-                    type_: "wipe".to_string(),
-                    duration_sec: 0.6,
-                    easing: "ease_in_out".to_string(),
-                    direction: Some("left".to_string()),
-                })},
+                transition_in: if idx == 0 {
+                    None
+                } else {
+                    Some(TransitionPlan {
+                        type_: "fade".to_string(),
+                        duration_sec: 0.5,
+                        easing: "ease_in_out".to_string(),
+                        direction: None,
+                    })
+                },
+                transition_out: if idx == scene_configs.len() - 1 {
+                    None
+                } else {
+                    Some(TransitionPlan {
+                        type_: "wipe".to_string(),
+                        duration_sec: 0.6,
+                        easing: "ease_in_out".to_string(),
+                        direction: Some("left".to_string()),
+                    })
+                },
             };
 
             current_time += scene_duration;
@@ -571,7 +606,13 @@ Generate a professional motion design plan now."#,
         let has_camera_skill = skills.iter().any(|s| s.name == "camera-animation");
         let has_3d_skill = skills.iter().any(|s| s.name == "procedural-3d-scenes");
 
-        let num_scenes = if duration <= 8.0 { 3 } else if duration <= 20.0 { 4 } else { 5 };
+        let num_scenes = if duration <= 8.0 {
+            3
+        } else if duration <= 20.0 {
+            4
+        } else {
+            5
+        };
         let scene_duration = duration / num_scenes as f32;
 
         match briefing.project_type.as_str() {
@@ -581,28 +622,48 @@ Generate a professional motion design plan now."#,
                         title: "Hook / Gancho".to_string(),
                         duration: scene_duration.min(3.0),
                         description: "Abertura impactante com gancho visual e textual".to_string(),
-                        visual_cue: "Entrada cinética do título principal com partículas ou brilho mint".to_string(),
-                        camera_movement: if has_camera_skill { Some("Dolly In Suave".to_string()) } else { None },
+                        visual_cue:
+                            "Entrada cinética do título principal com partículas ou brilho mint"
+                                .to_string(),
+                        camera_movement: if has_camera_skill {
+                            Some("Dolly In Suave".to_string())
+                        } else {
+                            None
+                        },
                     },
                     SceneConfig {
                         title: "Produto / Valor".to_string(),
                         duration: scene_duration * 1.5,
-                        description: "Apresentação do produto/serviço com benefícios visuais".to_string(),
-                        visual_cue: "Screenshot real da aplicação com zoom e pan simulado (Ken Burns)".to_string(),
-                        camera_movement: if has_camera_skill { Some("Pan Lateral + Zoom".to_string()) } else { None },
+                        description: "Apresentação do produto/serviço com benefícios visuais"
+                            .to_string(),
+                        visual_cue:
+                            "Screenshot real da aplicação com zoom e pan simulado (Ken Burns)"
+                                .to_string(),
+                        camera_movement: if has_camera_skill {
+                            Some("Pan Lateral + Zoom".to_string())
+                        } else {
+                            None
+                        },
                     },
                     SceneConfig {
                         title: "Funcionalidades / Prova".to_string(),
                         duration: scene_duration * 1.2,
-                        description: "Destaque de 3+ funcionalidades com animações independentes".to_string(),
-                        visual_cue: "Cards animados em cascade/stagger com ícones e métricas".to_string(),
-                        camera_movement: if has_3d_skill { Some("Parallax em camadas".to_string()) } else { None },
+                        description: "Destaque de 3+ funcionalidades com animações independentes"
+                            .to_string(),
+                        visual_cue: "Cards animados em cascade/stagger com ícones e métricas"
+                            .to_string(),
+                        camera_movement: if has_3d_skill {
+                            Some("Parallax em camadas".to_string())
+                        } else {
+                            None
+                        },
                     },
                     SceneConfig {
                         title: "CTA / Encerramento".to_string(),
                         duration: scene_duration,
                         description: "Logotipo, chamada para ação e saída animada".to_string(),
-                        visual_cue: "Logo com animação spring + brilho sweep + botão CTA pulsante".to_string(),
+                        visual_cue: "Logo com animação spring + brilho sweep + botão CTA pulsante"
+                            .to_string(),
                         camera_movement: None,
                     },
                 ]
@@ -613,15 +674,21 @@ Generate a professional motion design plan now."#,
                         title: "Gancho (0-3s)".to_string(),
                         duration: 3.0,
                         description: "Pergunta instigante ou visual surpreendente".to_string(),
-                        visual_cue: "Texto cinético palavra-por-palavra com máscara de revelação".to_string(),
+                        visual_cue: "Texto cinético palavra-por-palavra com máscara de revelação"
+                            .to_string(),
                         camera_movement: None,
                     },
                     SceneConfig {
                         title: "Entrega de Valor (3-10s)".to_string(),
                         duration: 7.0,
                         description: "Demonstração rápida do produto em ação".to_string(),
-                        visual_cue: "Screen recording ou mockup animado com setas indicativas".to_string(),
-                        camera_movement: if has_camera_skill { Some("Pan Rápido".to_string()) } else { None },
+                        visual_cue: "Screen recording ou mockup animado com setas indicativas"
+                            .to_string(),
+                        camera_movement: if has_camera_skill {
+                            Some("Pan Rápido".to_string())
+                        } else {
+                            None
+                        },
                     },
                     SceneConfig {
                         title: "CTA Final (10-15s)".to_string(),
@@ -638,21 +705,28 @@ Generate a professional motion design plan now."#,
                         title: "Abertura Atmosférica".to_string(),
                         duration: scene_duration,
                         description: "Construção do ambiente da marca".to_string(),
-                        visual_cue: "Gradiente animado + partículas sutis + silhueta do logo".to_string(),
-                        camera_movement: if has_camera_skill { Some("Slow Dolly".to_string()) } else { None },
+                        visual_cue: "Gradiente animado + partículas sutis + silhueta do logo"
+                            .to_string(),
+                        camera_movement: if has_camera_skill {
+                            Some("Slow Dolly".to_string())
+                        } else {
+                            None
+                        },
                     },
                     SceneConfig {
                         title: "Revelação do Logo".to_string(),
                         duration: scene_duration,
                         description: "Animação principal da marca".to_string(),
-                        visual_cue: "Logo com escala elástica (spring) + sweep de luz mint 45°".to_string(),
+                        visual_cue: "Logo com escala elástica (spring) + sweep de luz mint 45°"
+                            .to_string(),
                         camera_movement: None,
                     },
                     SceneConfig {
                         title: "Tagline & Identidade".to_string(),
                         duration: scene_duration,
                         description: "Slogan e elementos de identidade visual".to_string(),
-                        visual_cue: "Tipografia cinética escalonada + paleta de cores da marca".to_string(),
+                        visual_cue: "Tipografia cinética escalonada + paleta de cores da marca"
+                            .to_string(),
                         camera_movement: None,
                     },
                 ]
@@ -663,7 +737,8 @@ Generate a professional motion design plan now."#,
                         title: "Problema / Contexto".to_string(),
                         duration: scene_duration,
                         description: "Apresentação do problema que resolve".to_string(),
-                        visual_cue: "Ilustração ou screenshot do 'antes' com destaque na dor".to_string(),
+                        visual_cue: "Ilustração ou screenshot do 'antes' com destaque na dor"
+                            .to_string(),
                         camera_movement: None,
                     },
                     SceneConfig {
@@ -671,13 +746,18 @@ Generate a professional motion design plan now."#,
                         duration: scene_duration * 1.5,
                         description: "Walkthrough da solução passo a passo".to_string(),
                         visual_cue: "Interface real animada com callouts e setas".to_string(),
-                        camera_movement: if has_camera_skill { Some("Pan Guiado".to_string()) } else { None },
+                        camera_movement: if has_camera_skill {
+                            Some("Pan Guiado".to_string())
+                        } else {
+                            None
+                        },
                     },
                     SceneConfig {
                         title: "Benefícios / Resultados".to_string(),
                         duration: scene_duration,
                         description: "Métricas e transformação (antes vs depois)".to_string(),
-                        visual_cue: "Contadores animados + gráfico comparativo + depoimento visual".to_string(),
+                        visual_cue: "Contadores animados + gráfico comparativo + depoimento visual"
+                            .to_string(),
                         camera_movement: None,
                     },
                     SceneConfig {
@@ -696,14 +776,16 @@ Generate a professional motion design plan now."#,
                         title: "Introdução".to_string(),
                         duration: scene_duration,
                         description: "Abertura com título principal".to_string(),
-                        visual_cue: "Título animado com entrada slide-up + fundo gradiente".to_string(),
+                        visual_cue: "Título animado com entrada slide-up + fundo gradiente"
+                            .to_string(),
                         camera_movement: None,
                     },
                     SceneConfig {
                         title: "Desenvolvimento".to_string(),
                         duration: scene_duration * 1.5,
                         description: "Conteúdo principal em múltiplas camadas".to_string(),
-                        visual_cue: "Elementos visuais (imagens/ícones) + textos de apoio animados".to_string(),
+                        visual_cue: "Elementos visuais (imagens/ícones) + textos de apoio animados"
+                            .to_string(),
                         camera_movement: None,
                     },
                     SceneConfig {
@@ -744,9 +826,15 @@ Generate a professional motion design plan now."#,
             start_time: 0.0,
             duration_sec: config.duration,
             transform: TransformPlan {
-                x: 0.0, y: 0.0, width: 1.0, height: 1.0,
-                rotation: 0.0, scale: 1.0, opacity: 1.0,
-                anchor_x: 0.0, anchor_y: 0.0,
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+                rotation: 0.0,
+                scale: 1.0,
+                opacity: 1.0,
+                anchor_x: 0.0,
+                anchor_y: 0.0,
             },
             style: StylePlan {
                 color: "transparent".to_string(),
@@ -764,8 +852,14 @@ Generate a professional motion design plan now."#,
                 gradient: Some(GradientPlan {
                     type_: "linear".to_string(),
                     stops: vec![
-                        GradientStopPlan { color: "#0B0F10".to_string(), position: 0.0 },
-                        GradientStopPlan { color: "#141A1C".to_string(), position: 1.0 },
+                        GradientStopPlan {
+                            color: "#0B0F10".to_string(),
+                            position: 0.0,
+                        },
+                        GradientStopPlan {
+                            color: "#141A1C".to_string(),
+                            position: 1.0,
+                        },
                     ],
                     angle: 135.0,
                 }),
@@ -773,6 +867,7 @@ Generate a professional motion design plan now."#,
             animation: None,
             z_index: -100,
             component_type: None,
+            component_data: None,
         });
 
         // Reference images as layers
@@ -788,9 +883,15 @@ Generate a professional motion design plan now."#,
                     start_time: layer_start,
                     duration_sec: config.duration - layer_start,
                     transform: TransformPlan {
-                        x: 0.1, y: 0.15, width: 0.8, height: 0.6,
-                        rotation: 0.0, scale: 1.0, opacity: 1.0,
-                        anchor_x: 0.5, anchor_y: 0.5,
+                        x: 0.1,
+                        y: 0.15,
+                        width: 0.8,
+                        height: 0.6,
+                        rotation: 0.0,
+                        scale: 1.0,
+                        opacity: 1.0,
+                        anchor_x: 0.5,
+                        anchor_y: 0.5,
                     },
                     style: StylePlan {
                         color: "#FFFFFF".to_string(),
@@ -805,7 +906,10 @@ Generate a professional motion design plan now."#,
                         border_width: Some(2.0),
                         border_color: Some("#15F5BA".to_string()),
                         shadow: Some(ShadowPlan {
-                            offset_x: 0.0, offset_y: 20.0, blur: 40.0, color: "#000000".to_string(),
+                            offset_x: 0.0,
+                            offset_y: 20.0,
+                            blur: 40.0,
+                            color: "#000000".to_string(),
                         }),
                         gradient: None,
                     },
@@ -814,17 +918,32 @@ Generate a professional motion design plan now."#,
                             AnimationTrack {
                                 property: "transform.scale".to_string(),
                                 keyframes: vec![
-                                    Keyframe { time: 0.0, value: serde_json::json!(0.85) },
-                                    Keyframe { time: 0.5, value: serde_json::json!(1.0) },
-                                    Keyframe { time: 1.0, value: serde_json::json!(1.02) },
+                                    Keyframe {
+                                        time: 0.0,
+                                        value: serde_json::json!(0.85),
+                                    },
+                                    Keyframe {
+                                        time: 0.5,
+                                        value: serde_json::json!(1.0),
+                                    },
+                                    Keyframe {
+                                        time: 1.0,
+                                        value: serde_json::json!(1.02),
+                                    },
                                 ],
                                 easing: "ease_in_out".to_string(),
                             },
                             AnimationTrack {
                                 property: "opacity".to_string(),
                                 keyframes: vec![
-                                    Keyframe { time: 0.0, value: serde_json::json!(0.0) },
-                                    Keyframe { time: 0.3, value: serde_json::json!(1.0) },
+                                    Keyframe {
+                                        time: 0.0,
+                                        value: serde_json::json!(0.0),
+                                    },
+                                    Keyframe {
+                                        time: 0.3,
+                                        value: serde_json::json!(1.0),
+                                    },
                                 ],
                                 easing: "ease_in_out".to_string(),
                             },
@@ -832,14 +951,15 @@ Generate a professional motion design plan now."#,
                         preset: Some("zoom_in".to_string()),
                     }),
                     z_index: 10 + ref_idx as i32,
-                component_type: None,
+                    component_type: None,
+                    component_data: None,
                 });
             }
         }
 
         // Text layers based on scene type
         let headline = self.extract_headline(&briefing.prompt, scene_idx);
-        
+
         if scene_idx == 0 {
             // Hook scene - main headline with kinetic typography
             layers.push(self.create_text_layer(
@@ -849,9 +969,15 @@ Generate a professional motion design plan now."#,
                 0.2,
                 config.duration - 0.2,
                 TransformPlan {
-                    x: 0.08, y: 0.25, width: 0.84, height: 0.18,
-                    rotation: 0.0, scale: 1.0, opacity: 1.0,
-                    anchor_x: 0.0, anchor_y: 0.0,
+                    x: 0.08,
+                    y: 0.25,
+                    width: 0.84,
+                    height: 0.18,
+                    rotation: 0.0,
+                    scale: 1.0,
+                    opacity: 1.0,
+                    anchor_x: 0.0,
+                    anchor_y: 0.0,
                 },
                 StylePlan {
                     color: "#15F5BA".to_string(),
@@ -866,13 +992,19 @@ Generate a professional motion design plan now."#,
                     border_width: None,
                     border_color: None,
                     shadow: Some(ShadowPlan {
-                        offset_x: 0.0, offset_y: 4.0, blur: 20.0, color: "#000000".to_string(),
+                        offset_x: 0.0,
+                        offset_y: 4.0,
+                        blur: 20.0,
+                        color: "#000000".to_string(),
                     }),
                     gradient: None,
                 },
                 has_kinetic_type,
             ));
-        } else if scene_idx == config.duration as usize - 1 || config.title.contains("CTA") || config.title.contains("Encerramento") {
+        } else if scene_idx == config.duration as usize - 1
+            || config.title.contains("CTA")
+            || config.title.contains("Encerramento")
+        {
             // CTA scene - logo + button
             layers.push(self.create_text_layer(
                 &format!("cta-{}", scene_idx),
@@ -881,9 +1013,15 @@ Generate a professional motion design plan now."#,
                 0.5,
                 config.duration - 0.5,
                 TransformPlan {
-                    x: 0.2, y: 0.7, width: 0.6, height: 0.12,
-                    rotation: 0.0, scale: 1.0, opacity: 1.0,
-                    anchor_x: 0.5, anchor_y: 0.5,
+                    x: 0.2,
+                    y: 0.7,
+                    width: 0.6,
+                    height: 0.12,
+                    rotation: 0.0,
+                    scale: 1.0,
+                    opacity: 1.0,
+                    anchor_x: 0.5,
+                    anchor_y: 0.5,
                 },
                 StylePlan {
                     color: "#0B0F10".to_string(),
@@ -898,7 +1036,10 @@ Generate a professional motion design plan now."#,
                     border_width: None,
                     border_color: None,
                     shadow: Some(ShadowPlan {
-                        offset_x: 0.0, offset_y: 8.0, blur: 24.0, color: "#15F5BA".to_string(),
+                        offset_x: 0.0,
+                        offset_y: 8.0,
+                        blur: 24.0,
+                        color: "#15F5BA".to_string(),
                     }),
                     gradient: None,
                 },
@@ -908,16 +1049,22 @@ Generate a professional motion design plan now."#,
             if has_logo_anim || has_brand {
                 layers.push(LayerPlan {
                     id: format!("logo-{}", scene_idx),
-                    layer_type: LayerType::Svg,
+                    layer_type: LayerType::Text,
                     name: "Logo ToolsOnDesk".to_string(),
-                    content: "".to_string(),
+                    content: "ToolsOnDesk".to_string(),
                     asset_id: None,
                     start_time: 0.3,
                     duration_sec: config.duration - 0.3,
                     transform: TransformPlan {
-                        x: 0.35, y: 0.3, width: 0.3, height: 0.3,
-                        rotation: 0.0, scale: 1.0, opacity: 1.0,
-                        anchor_x: 0.5, anchor_y: 0.5,
+                        x: 0.35,
+                        y: 0.3,
+                        width: 0.3,
+                        height: 0.3,
+                        rotation: 0.0,
+                        scale: 1.0,
+                        opacity: 1.0,
+                        anchor_x: 0.5,
+                        anchor_y: 0.5,
                     },
                     style: StylePlan {
                         color: "#15F5BA".to_string(),
@@ -932,7 +1079,10 @@ Generate a professional motion design plan now."#,
                         border_width: None,
                         border_color: None,
                         shadow: Some(ShadowPlan {
-                            offset_x: 0.0, offset_y: 0.0, blur: 30.0, color: "#15F5BA".to_string(),
+                            offset_x: 0.0,
+                            offset_y: 0.0,
+                            blur: 30.0,
+                            color: "#15F5BA".to_string(),
                         }),
                         gradient: None,
                     },
@@ -941,17 +1091,32 @@ Generate a professional motion design plan now."#,
                             AnimationTrack {
                                 property: "transform.scale".to_string(),
                                 keyframes: vec![
-                                    Keyframe { time: 0.0, value: serde_json::json!(0.5) },
-                                    Keyframe { time: 0.4, value: serde_json::json!(1.1) },
-                                    Keyframe { time: 0.6, value: serde_json::json!(1.0) },
+                                    Keyframe {
+                                        time: 0.0,
+                                        value: serde_json::json!(0.5),
+                                    },
+                                    Keyframe {
+                                        time: 0.4,
+                                        value: serde_json::json!(1.1),
+                                    },
+                                    Keyframe {
+                                        time: 0.6,
+                                        value: serde_json::json!(1.0),
+                                    },
                                 ],
                                 easing: "spring".to_string(),
                             },
                             AnimationTrack {
                                 property: "opacity".to_string(),
                                 keyframes: vec![
-                                    Keyframe { time: 0.0, value: serde_json::json!(0.0) },
-                                    Keyframe { time: 0.2, value: serde_json::json!(1.0) },
+                                    Keyframe {
+                                        time: 0.0,
+                                        value: serde_json::json!(0.0),
+                                    },
+                                    Keyframe {
+                                        time: 0.2,
+                                        value: serde_json::json!(1.0),
+                                    },
                                 ],
                                 easing: "ease_in_out".to_string(),
                             },
@@ -959,7 +1124,8 @@ Generate a professional motion design plan now."#,
                         preset: Some("spring".to_string()),
                     }),
                     z_index: 50,
-                    component_type: Some("logoreveal".to_string()),
+                    component_type: None,
+                    component_data: None,
                 });
             }
         } else {
@@ -973,9 +1139,15 @@ Generate a professional motion design plan now."#,
                     0.3 + delay,
                     config.duration - 0.3 - delay,
                     TransformPlan {
-                        x: 0.08, y: 0.2 + (feat_idx as f32 * 0.25), width: 0.84, height: 0.2,
-                        rotation: 0.0, scale: 1.0, opacity: 1.0,
-                        anchor_x: 0.0, anchor_y: 0.0,
+                        x: 0.08,
+                        y: 0.2 + (feat_idx as f32 * 0.25),
+                        width: 0.84,
+                        height: 0.2,
+                        rotation: 0.0,
+                        scale: 1.0,
+                        opacity: 1.0,
+                        anchor_x: 0.0,
+                        anchor_y: 0.0,
                     },
                     has_kinetic_type,
                 ));
@@ -993,9 +1165,15 @@ Generate a professional motion design plan now."#,
                 start_time: 0.1,
                 duration_sec: config.duration - 0.1,
                 transform: TransformPlan {
-                    x: 0.08, y: 0.15, width: 0.12, height: 0.006,
-                    rotation: 0.0, scale: 1.0, opacity: 1.0,
-                    anchor_x: 0.0, anchor_y: 0.0,
+                    x: 0.08,
+                    y: 0.15,
+                    width: 0.12,
+                    height: 0.006,
+                    rotation: 0.0,
+                    scale: 1.0,
+                    opacity: 1.0,
+                    anchor_x: 0.0,
+                    anchor_y: 0.0,
                 },
                 style: StylePlan {
                     color: "#15F5BA".to_string(),
@@ -1016,8 +1194,14 @@ Generate a professional motion design plan now."#,
                     tracks: vec![AnimationTrack {
                         property: "transform.scale".to_string(),
                         keyframes: vec![
-                            Keyframe { time: 0.0, value: serde_json::json!(0.0) },
-                            Keyframe { time: 0.4, value: serde_json::json!(1.0) },
+                            Keyframe {
+                                time: 0.0,
+                                value: serde_json::json!(0.0),
+                            },
+                            Keyframe {
+                                time: 0.4,
+                                value: serde_json::json!(1.0),
+                            },
                         ],
                         easing: "spring".to_string(),
                     }],
@@ -1025,6 +1209,7 @@ Generate a professional motion design plan now."#,
                 }),
                 z_index: 5,
                 component_type: None,
+                component_data: None,
             });
         }
 
@@ -1048,16 +1233,28 @@ Generate a professional motion design plan now."#,
                     AnimationTrack {
                         property: "transform.y".to_string(),
                         keyframes: vec![
-                            Keyframe { time: 0.0, value: serde_json::json!(transform.y + 0.08) },
-                            Keyframe { time: 0.5, value: serde_json::json!(transform.y) },
+                            Keyframe {
+                                time: 0.0,
+                                value: serde_json::json!(transform.y + 0.08),
+                            },
+                            Keyframe {
+                                time: 0.5,
+                                value: serde_json::json!(transform.y),
+                            },
                         ],
                         easing: "spring".to_string(),
                     },
                     AnimationTrack {
                         property: "opacity".to_string(),
                         keyframes: vec![
-                            Keyframe { time: 0.0, value: serde_json::json!(0.0) },
-                            Keyframe { time: 0.3, value: serde_json::json!(1.0) },
+                            Keyframe {
+                                time: 0.0,
+                                value: serde_json::json!(0.0),
+                            },
+                            Keyframe {
+                                time: 0.3,
+                                value: serde_json::json!(1.0),
+                            },
                         ],
                         easing: "ease_in_out".to_string(),
                     },
@@ -1069,8 +1266,14 @@ Generate a professional motion design plan now."#,
                 tracks: vec![AnimationTrack {
                     property: "opacity".to_string(),
                     keyframes: vec![
-                        Keyframe { time: 0.0, value: serde_json::json!(0.0) },
-                        Keyframe { time: 0.4, value: serde_json::json!(1.0) },
+                        Keyframe {
+                            time: 0.0,
+                            value: serde_json::json!(0.0),
+                        },
+                        Keyframe {
+                            time: 0.4,
+                            value: serde_json::json!(1.0),
+                        },
                     ],
                     easing: "ease_in_out".to_string(),
                 }],
@@ -1091,6 +1294,7 @@ Generate a professional motion design plan now."#,
             animation,
             z_index: 20,
             component_type: None,
+            component_data: None,
         }
     }
 
@@ -1126,7 +1330,10 @@ Generate a professional motion design plan now."#,
                 border_width: Some(1.0),
                 border_color: Some("#1F292B".to_string()),
                 shadow: Some(ShadowPlan {
-                    offset_x: 0.0, offset_y: 8.0, blur: 24.0, color: "#000000".to_string(),
+                    offset_x: 0.0,
+                    offset_y: 8.0,
+                    blur: 24.0,
+                    color: "#000000".to_string(),
                 }),
                 gradient: None,
             },
@@ -1136,16 +1343,28 @@ Generate a professional motion design plan now."#,
                         AnimationTrack {
                             property: "transform.x".to_string(),
                             keyframes: vec![
-                                Keyframe { time: 0.0, value: serde_json::json!(start_x - 0.1) },
-                                Keyframe { time: 0.5, value: serde_json::json!(start_x) },
+                                Keyframe {
+                                    time: 0.0,
+                                    value: serde_json::json!(start_x - 0.1),
+                                },
+                                Keyframe {
+                                    time: 0.5,
+                                    value: serde_json::json!(start_x),
+                                },
                             ],
                             easing: "spring".to_string(),
                         },
                         AnimationTrack {
                             property: "opacity".to_string(),
                             keyframes: vec![
-                                Keyframe { time: 0.0, value: serde_json::json!(0.0) },
-                                Keyframe { time: 0.3, value: serde_json::json!(1.0) },
+                                Keyframe {
+                                    time: 0.0,
+                                    value: serde_json::json!(0.0),
+                                },
+                                Keyframe {
+                                    time: 0.3,
+                                    value: serde_json::json!(1.0),
+                                },
                             ],
                             easing: "ease_in_out".to_string(),
                         },
@@ -1157,8 +1376,14 @@ Generate a professional motion design plan now."#,
                     tracks: vec![AnimationTrack {
                         property: "opacity".to_string(),
                         keyframes: vec![
-                            Keyframe { time: 0.0, value: serde_json::json!(0.0) },
-                            Keyframe { time: 0.4, value: serde_json::json!(1.0) },
+                            Keyframe {
+                                time: 0.0,
+                                value: serde_json::json!(0.0),
+                            },
+                            Keyframe {
+                                time: 0.4,
+                                value: serde_json::json!(1.0),
+                            },
                         ],
                         easing: "ease_in_out".to_string(),
                     }],
@@ -1167,6 +1392,7 @@ Generate a professional motion design plan now."#,
             },
             z_index: 15,
             component_type: None,
+            component_data: None,
         }
     }
 
@@ -1184,20 +1410,42 @@ Generate a professional motion design plan now."#,
 
     fn extract_features(&self, prompt: &str) -> Vec<String> {
         // Extract key features/benefits from prompt
-        let keywords = ["ferramenta", "produtividade", "criativo", "design", "vídeo", "imagem", "ia", "automação", "workflow", "interface", "dashboard", "analytics", "colaboração", "nuvem", "local", "rápido", "profissional"];
+        let keywords = [
+            "ferramenta",
+            "produtividade",
+            "criativo",
+            "design",
+            "vídeo",
+            "imagem",
+            "ia",
+            "automação",
+            "workflow",
+            "interface",
+            "dashboard",
+            "analytics",
+            "colaboração",
+            "nuvem",
+            "local",
+            "rápido",
+            "profissional",
+        ];
         let mut features = Vec::new();
         let prompt_lower = prompt.to_lowercase();
-        
+
         for kw in keywords {
             if prompt_lower.contains(kw) {
                 features.push(format!("✨ {}", kw.to_uppercase()));
             }
         }
-        
+
         if features.is_empty() {
-            features = vec!["✨ FERRAMENTAS CRIATIVAS".to_string(), "⚡ PRODUTIVIDADE IA".to_string(), "🎨 DESIGN PROFISSIONAL".to_string()];
+            features = vec![
+                "✨ FERRAMENTAS CRIATIVAS".to_string(),
+                "⚡ PRODUTIVIDADE IA".to_string(),
+                "🎨 DESIGN PROFISSIONAL".to_string(),
+            ];
         }
-        
+
         features
     }
 
@@ -1211,15 +1459,27 @@ Generate a professional motion design plan now."#,
             fps: plan.project.fps,
             duration_sec: plan.project.duration_sec,
             background_color: plan.project.background_color.clone(),
-            scenes: plan.scenes.iter().map(|s| MotionScene {
-                id: s.id.clone(),
-                title: s.title.clone(),
-                start_time: s.start_time,
-                duration_sec: s.duration_sec,
-                layers: s.layers.iter().map(|l| self.layer_plan_to_layer(l)).collect(),
-            }).collect(),
+            scenes: plan
+                .scenes
+                .iter()
+                .map(|s| MotionScene {
+                    id: s.id.clone(),
+                    title: s.title.clone(),
+                    start_time: s.start_time,
+                    duration_sec: s.duration_sec,
+                    layers: s
+                        .layers
+                        .iter()
+                        .map(|l| self.layer_plan_to_layer(l))
+                        .collect(),
+                })
+                .collect(),
             audio_track: plan.audio.as_ref().map(|a| MotionAudioTrack {
-                file_path: a.tracks.first().map(|t| t.asset_path.clone()).unwrap_or_default(),
+                file_path: a
+                    .tracks
+                    .first()
+                    .map(|t| t.asset_path.clone())
+                    .unwrap_or_default(),
                 volume: a.master_volume,
                 loop_audio: false,
             }),
@@ -1227,27 +1487,7 @@ Generate a professional motion design plan now."#,
     }
 
     fn layer_plan_to_layer(&self, plan: &LayerPlan) -> MotionLayer {
-        let name_lower = plan.name.to_lowercase();
-        let content_lower = plan.content.to_lowercase();
-        let comp_type = plan.component_type.clone().or_else(|| {
-            let known = [
-                "animatedgrid", "animatedarray", "animatedchart", "progresscounter",
-                "animatedbar", "diagramnode", "animatedconnector", "featurecard",
-                "screenshotshowcase", "logoreveal", "shapereveal", "comparisonchart",
-            ];
-            for k in &known {
-                if name_lower.contains(k) || content_lower.contains(k) {
-                    return Some(k.to_string());
-                }
-            }
-            if matches!(plan.layer_type, LayerType::Chart) {
-                return Some("animatedchart".to_string());
-            }
-            if matches!(plan.layer_type, LayerType::Screenshot) {
-                return Some("screenshotshowcase".to_string());
-            }
-            None
-        });
+        let comp_type = plan.component_type.clone();
 
         let layer_type_str = match plan.layer_type {
             LayerType::Text => "text".to_string(),
@@ -1278,8 +1518,11 @@ Generate a professional motion design plan now."#,
             scale: plan.transform.scale,
             rotation: plan.transform.rotation,
             color: plan.style.color.clone(),
+            asset_id: plan.asset_id.clone(),
             font_size: plan.style.font_size,
             font_family: plan.style.font_family.clone(),
+            font_weight: plan.style.font_weight.clone(),
+            text_align: plan.style.text_align.clone(),
             animation: plan.animation.as_ref().and_then(|anim| {
                 let preset = anim.preset.clone().unwrap_or_else(|| "fade_in".to_string());
                 anim.tracks.first().map(|t| MotionAnimation {
@@ -1296,7 +1539,14 @@ Generate a professional motion design plan now."#,
             border_color: plan.style.border_color.clone(),
             gradient: plan.style.gradient.clone().map(|g| GradientPlan {
                 type_: g.type_,
-                stops: g.stops.into_iter().map(|s| GradientStopPlan { color: s.color, position: s.position }).collect(),
+                stops: g
+                    .stops
+                    .into_iter()
+                    .map(|s| GradientStopPlan {
+                        color: s.color,
+                        position: s.position,
+                    })
+                    .collect(),
                 angle: g.angle,
             }),
             shadow: plan.style.shadow.clone().map(|s| ShadowPlan {
@@ -1306,6 +1556,7 @@ Generate a professional motion design plan now."#,
                 color: s.color,
             }),
             component_type: comp_type,
+            component_data: plan.component_data.clone(),
         }
     }
 }

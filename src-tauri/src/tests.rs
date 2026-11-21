@@ -1,10 +1,9 @@
 #[cfg(test)]
 mod tests {
     use crate::domain::{
-        AudioConvertOptions, AudioTrimOptions, ErrorLogEntry, ErrorLogFilter,
-        PdfCompressOptions, PdfMergeOptions, PdfOrganizeOptions, PdfPageAction, PdfSplitOptions,
-        PdfToDocxOptions, PosterOptions, Task, TaskStatus, VideoExtractFrameOptions,
-        VideoTrimOptions,
+        AudioConvertOptions, AudioTrimOptions, ErrorLogEntry, ErrorLogFilter, PdfCompressOptions,
+        PdfMergeOptions, PdfOrganizeOptions, PdfPageAction, PdfSplitOptions, PdfToDocxOptions,
+        PosterOptions, Task, TaskStatus, VideoExtractFrameOptions, VideoTrimOptions,
     };
     use crate::engines::{
         AudioEngine, DocumentEngine, DownloadEngine, ExternalToolManager, ImageEngine, MediaEngine,
@@ -15,8 +14,8 @@ mod tests {
     use image::{Rgb, RgbImage};
     use lopdf::content::{Content, Operation};
     use lopdf::{Document, Object, Stream};
-    use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
 
     #[test]
     fn test_sqlite_tasks_and_history() {
@@ -120,7 +119,10 @@ mod tests {
 
     #[test]
     fn test_mandatory_rasterbator_example_4x3_12_sheets() {
-        let temp_dir = std::env::temp_dir().join(format!("arce_test_rasterbator_mandatory_{}", uuid::Uuid::new_v4()));
+        let temp_dir = std::env::temp_dir().join(format!(
+            "arce_test_rasterbator_mandatory_{}",
+            uuid::Uuid::new_v4()
+        ));
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let img_path = temp_dir.join("input_3000x3300.png");
@@ -213,14 +215,18 @@ mod tests {
     #[test]
     fn test_download_url_validation_and_ssrf() {
         // Valid public URLs
-        assert!(DownloadEngine::validate_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ").is_ok());
+        assert!(
+            DownloadEngine::validate_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ").is_ok()
+        );
         assert!(DownloadEngine::validate_url("https://instagram.com/reel/C123456").is_ok());
         assert!(DownloadEngine::validate_url("https://vm.tiktok.com/ZM12345/").is_ok());
         assert!(DownloadEngine::validate_url("https://soundcloud.com/artist/track").is_ok());
 
         // Injection attacks
         assert!(DownloadEngine::validate_url("https://youtube.com/watch?v=1; rm -rf /").is_err());
-        assert!(DownloadEngine::validate_url("https://youtube.com/watch?v=1 && echo pwned").is_err());
+        assert!(
+            DownloadEngine::validate_url("https://youtube.com/watch?v=1 && echo pwned").is_err()
+        );
         assert!(DownloadEngine::validate_url("https://youtube.com/watch?v=1 | whoami").is_err());
         assert!(DownloadEngine::validate_url("https://youtube.com/watch?v=1`whoami`").is_err());
 
@@ -241,13 +247,33 @@ mod tests {
         let status = ExternalToolManager::check_all_tools().await;
         #[cfg(windows)]
         {
-            assert!(status.ffmpeg.available, "FFmpeg deve estar instalado no Windows de desenvolvimento");
-            assert!(status.ffprobe.available, "ffprobe deve estar instalado no Windows de desenvolvimento");
-            assert!(status.yt_dlp.available, "yt-dlp deve estar instalado no Windows de desenvolvimento");
+            assert!(
+                status.ffmpeg.available,
+                "FFmpeg deve estar instalado no Windows de desenvolvimento"
+            );
+            assert!(
+                status.ffprobe.available,
+                "ffprobe deve estar instalado no Windows de desenvolvimento"
+            );
+            assert!(
+                status.yt_dlp.available,
+                "yt-dlp deve estar instalado no Windows de desenvolvimento"
+            );
 
             let ffmpeg_ver = status.ffmpeg.version.as_deref().unwrap_or("");
-            assert!(ffmpeg_ver.contains("8.") || ffmpeg_ver.contains("7.") || ffmpeg_ver.contains("ffmpeg"));
-            assert!(status.yt_dlp.version.as_deref().unwrap_or("").contains("202"));
+            assert!(
+                ffmpeg_ver.contains("8.")
+                    || ffmpeg_ver.contains("7.")
+                    || ffmpeg_ver.contains("ffmpeg")
+            );
+            assert!(
+                status
+                    .yt_dlp
+                    .version
+                    .as_deref()
+                    .unwrap_or("")
+                    .contains("202")
+            );
         }
         #[cfg(not(windows))]
         {
@@ -422,7 +448,9 @@ mod tests {
             task_id: Some("task-dl-2".into()),
             error_code: "SSRF_SECURITY_BLOCK".into(),
             user_message: "Bloqueio de segurança SSRF".into(),
-            technical_details: Some("URL aponta para C:\\Users\\john_doe\\password=secret123".into()),
+            technical_details: Some(
+                "URL aponta para C:\\Users\\john_doe\\password=secret123".into(),
+            ),
             sanitized_stack: None,
             status: "UNRESOLVED".into(),
             app_version: "0.1.0".into(),
@@ -489,8 +517,14 @@ mod tests {
         // 5. Verify sanitization on insert (password and user path masked)
         let fetched_err2 = db.get_error_log_by_id("ERR-002").unwrap().unwrap();
         let tech = fetched_err2.technical_details.unwrap();
-        assert!(!tech.contains("secret123"), "Senha não deve estar presente no log");
-        assert!(!tech.contains("john_doe"), "Nome de usuário privado deve estar mascarado");
+        assert!(
+            !tech.contains("secret123"),
+            "Senha não deve estar presente no log"
+        );
+        assert!(
+            !tech.contains("john_doe"),
+            "Nome de usuário privado deve estar mascarado"
+        );
         assert!(tech.contains("password=[REDACTED]"));
         assert!(tech.contains("C:\\Users\\[USER]\\"));
 
@@ -544,8 +578,10 @@ mod tests {
                     Operation::new("ET", vec![]),
                 ],
             };
-            let content_id =
-                doc.add_object(Stream::new(lopdf::Dictionary::new(), content.encode().unwrap()));
+            let content_id = doc.add_object(Stream::new(
+                lopdf::Dictionary::new(),
+                content.encode().unwrap(),
+            ));
 
             let mut page_dict = lopdf::Dictionary::new();
             page_dict.set("Type", "Page");
@@ -658,7 +694,8 @@ mod tests {
             target_path: Some(docx_output.to_str().unwrap().into()),
             mode: "editable_text".into(),
         };
-        let docx_res = DocumentEngine::convert_pdf_to_docx(&docx_opts).expect("Falha na conversão PDF para DOCX");
+        let docx_res = DocumentEngine::convert_pdf_to_docx(&docx_opts)
+            .expect("Falha na conversão PDF para DOCX");
         assert!(docx_res.success);
         assert!(docx_output.exists());
         assert!(std::fs::metadata(&docx_output).unwrap().len() > 100);
@@ -726,7 +763,9 @@ mod tests {
         // Intentionally create an entry with directory traversal attempt
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
-        zip_writer.start_file("../../evil_slip.exe", options).unwrap();
+        zip_writer
+            .start_file("../../evil_slip.exe", options)
+            .unwrap();
         zip_writer.write_all(b"malicious payload").unwrap();
         zip_writer.finish().unwrap();
 
@@ -734,7 +773,8 @@ mod tests {
         std::fs::create_dir_all(&extract_target).unwrap();
 
         // Must reject extraction due to path traversal
-        let result = crate::engines::DependencyManager::extract_ffmpeg_safe(&zip_file_path, &extract_target);
+        let result =
+            crate::engines::DependencyManager::extract_ffmpeg_safe(&zip_file_path, &extract_target);
         assert!(result.is_err());
         let err_str = result.err().unwrap().to_string();
         assert!(err_str.contains("Zip Slip") || err_str.contains("travessia"));
@@ -757,8 +797,16 @@ mod tests {
             .compression_method(zip::CompressionMethod::Deflated);
 
         // Add dummy ffmpeg and ffprobe inside subfolder (standard ffmpeg release structure)
-        let ffmpeg_name = if cfg!(windows) { "ffmpeg-7.1/bin/ffmpeg.exe" } else { "ffmpeg-7.1/bin/ffmpeg" };
-        let ffprobe_name = if cfg!(windows) { "ffmpeg-7.1/bin/ffprobe.exe" } else { "ffmpeg-7.1/bin/ffprobe" };
+        let ffmpeg_name = if cfg!(windows) {
+            "ffmpeg-7.1/bin/ffmpeg.exe"
+        } else {
+            "ffmpeg-7.1/bin/ffmpeg"
+        };
+        let ffprobe_name = if cfg!(windows) {
+            "ffmpeg-7.1/bin/ffprobe.exe"
+        } else {
+            "ffmpeg-7.1/bin/ffprobe"
+        };
 
         zip_writer.start_file(ffmpeg_name, options).unwrap();
         zip_writer.write_all(b"dummy ffmpeg binary").unwrap();
@@ -771,7 +819,9 @@ mod tests {
         let extract_target = temp_dir.join("extract_out");
         std::fs::create_dir_all(&extract_target).unwrap();
 
-        let (f1, f2) = crate::engines::DependencyManager::extract_ffmpeg_safe(&zip_file_path, &extract_target).unwrap();
+        let (f1, f2) =
+            crate::engines::DependencyManager::extract_ffmpeg_safe(&zip_file_path, &extract_target)
+                .unwrap();
         assert!(f1.is_file());
         assert!(f2.is_file());
 
@@ -813,11 +863,15 @@ mod tests {
         assert_eq!(quality_skills.len(), 4);
 
         // Test export to disk
-        let temp_dir = std::env::temp_dir().join(format!("arce_test_skills_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("arce_test_skills_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_dir).unwrap();
         mgr.export_skills_to_disk(&temp_dir).unwrap();
 
-        let art_dir_file = temp_dir.join("skills").join("art-direction").join("SKILL.md");
+        let art_dir_file = temp_dir
+            .join("skills")
+            .join("art-direction")
+            .join("SKILL.md");
         assert!(art_dir_file.is_file());
         let content = std::fs::read_to_string(&art_dir_file).unwrap();
         assert!(content.contains("name: art-direction"));
@@ -882,7 +936,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_motion_engine_synthetic_mp4_render() {
-        let temp_dir = std::env::temp_dir().join(format!("arce_test_motion_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("arce_test_motion_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_dir).unwrap();
 
         let composition_json = r##"{
@@ -928,18 +983,16 @@ mod tests {
         let options = crate::domain::RenderMotionOptions {
             project_id: None,
             composition_json: composition_json.into(),
+            source_json: None,
             output_filename: "motion_test.mp4".into(),
             format: "mp4".into(),
             quality: "standard".into(),
         };
 
         let cancel_token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let rendered_path = crate::engines::MotionEngine::render_to_mp4(
-            &options,
-            &temp_dir,
-            cancel_token,
-            |_| {},
-        ).await;
+        let rendered_path =
+            crate::engines::MotionEngine::render_to_mp4(&options, &temp_dir, cancel_token, |_| {})
+                .await;
 
         if let Ok(path) = rendered_path {
             let p = std::path::Path::new(&path);
@@ -970,7 +1023,10 @@ mod tests {
 
     #[test]
     fn test_migration_manager_idempotence_and_preservation() {
-        let temp_dir = std::env::temp_dir().join(format!("toolsondesk_test_migration_{}", uuid::Uuid::new_v4()));
+        let temp_dir = std::env::temp_dir().join(format!(
+            "toolsondesk_test_migration_{}",
+            uuid::Uuid::new_v4()
+        ));
         let legacy_dir = temp_dir.join("legacy_app_data");
         let target_dir = temp_dir.join("target_app_data");
         std::fs::create_dir_all(&legacy_dir).unwrap();
@@ -995,7 +1051,9 @@ mod tests {
             model: Some("Llama 3.3".into()),
             skills_used: vec!["logo-animation".into()],
             data_json: "{}".into(),
-            output_path: Some("C:\\Users\\User\\AppData\\Local\\ArceTools\\workspace\\out.mp4".into()),
+            output_path: Some(
+                "C:\\Users\\User\\AppData\\Local\\ArceTools\\workspace\\out.mp4".into(),
+            ),
             thumbnail_path: None,
             status: "completed".into(),
             created_at: "2026-10-28T12:00:00Z".into(),
@@ -1026,21 +1084,37 @@ mod tests {
             let src_conn = rusqlite::Connection::open(&legacy_db_file).unwrap();
             let mut dst_conn = rusqlite::Connection::open(&backup_file).unwrap();
             let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn).unwrap();
-            backup.run_to_completion(100, std::time::Duration::from_millis(10), None).unwrap();
+            backup
+                .run_to_completion(100, std::time::Duration::from_millis(10), None)
+                .unwrap();
         }
 
         let target_db = crate::storage::Db::new(&target_db_file).unwrap();
         {
             let target_conn = rusqlite::Connection::open(&target_db_file).unwrap();
-            target_conn.execute_batch(&format!(
-                "ATTACH DATABASE '{}' AS legacy;",
-                backup_file.to_string_lossy().replace('\\', "/")
-            )).unwrap();
+            target_conn
+                .execute_batch(&format!(
+                    "ATTACH DATABASE '{}' AS legacy;",
+                    backup_file.to_string_lossy().replace('\\', "/")
+                ))
+                .unwrap();
 
             target_conn.execute("INSERT OR IGNORE INTO creative_projects SELECT * FROM legacy.creative_projects;", []).unwrap();
-            target_conn.execute("INSERT OR IGNORE INTO creative_assets SELECT * FROM legacy.creative_assets;", []).unwrap();
-            target_conn.execute("INSERT OR IGNORE INTO preferences SELECT * FROM legacy.preferences;", []).unwrap();
-            target_conn.execute_batch("DETACH DATABASE legacy;").unwrap();
+            target_conn
+                .execute(
+                    "INSERT OR IGNORE INTO creative_assets SELECT * FROM legacy.creative_assets;",
+                    [],
+                )
+                .unwrap();
+            target_conn
+                .execute(
+                    "INSERT OR IGNORE INTO preferences SELECT * FROM legacy.preferences;",
+                    [],
+                )
+                .unwrap();
+            target_conn
+                .execute_batch("DETACH DATABASE legacy;")
+                .unwrap();
         }
 
         // 3. Verify data preservation
@@ -1058,16 +1132,24 @@ mod tests {
         // 4. Test idempotence: executing again does not duplicate or fail
         {
             let target_conn = rusqlite::Connection::open(&target_db_file).unwrap();
-            target_conn.execute_batch(&format!(
-                "ATTACH DATABASE '{}' AS legacy;",
-                backup_file.to_string_lossy().replace('\\', "/")
-            )).unwrap();
+            target_conn
+                .execute_batch(&format!(
+                    "ATTACH DATABASE '{}' AS legacy;",
+                    backup_file.to_string_lossy().replace('\\', "/")
+                ))
+                .unwrap();
             target_conn.execute("INSERT OR IGNORE INTO creative_projects SELECT * FROM legacy.creative_projects;", []).unwrap();
-            target_conn.execute_batch("DETACH DATABASE legacy;").unwrap();
+            target_conn
+                .execute_batch("DETACH DATABASE legacy;")
+                .unwrap();
         }
 
         let projects_after = target_db.list_creative_projects(None).unwrap();
-        assert_eq!(projects_after.len(), 1, "Idempotência violada: registros duplicados");
+        assert_eq!(
+            projects_after.len(),
+            1,
+            "Idempotência violada: registros duplicados"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1075,18 +1157,27 @@ mod tests {
     #[test]
     fn test_platform_system_diagnostics() {
         let os_info = crate::platform::PlatformSystem::get_os_info();
-        assert!(!os_info.formatted_version.is_empty(), "OS version não deve ser vazio");
+        assert!(
+            !os_info.formatted_version.is_empty(),
+            "OS version não deve ser vazio"
+        );
         assert!(!os_info.arch.is_empty(), "Arch não deve ser vazio");
 
         let wv_info = crate::platform::PlatformSystem::get_webview_info();
-        assert!(!wv_info.backend.is_empty(), "WebView backend não deve ser vazio");
+        assert!(
+            !wv_info.backend.is_empty(),
+            "WebView backend não deve ser vazio"
+        );
 
         let temp_dir = std::env::temp_dir();
         let has_perm = crate::platform::PlatformSystem::check_directory_write_permission(&temp_dir);
         assert!(has_perm, "Diretório temp deve permitir escrita");
 
         let space_mb = crate::platform::PlatformSystem::get_available_disk_space_mb(&temp_dir);
-        assert!(space_mb > 0, "Espaço livre em disco deve ser maior que 0 MB");
+        assert!(
+            space_mb > 0,
+            "Espaço livre em disco deve ser maior que 0 MB"
+        );
     }
 
     #[test]
@@ -1107,7 +1198,10 @@ mod tests {
         assert!(masked.ends_with("7890"));
 
         let short_key = "abc";
-        assert_eq!(crate::platform::credentials::CredentialStore::mask_key(short_key), "••••••••");
+        assert_eq!(
+            crate::platform::credentials::CredentialStore::mask_key(short_key),
+            "••••••••"
+        );
     }
 
     #[test]
@@ -1122,9 +1216,16 @@ mod tests {
     #[test]
     fn test_credential_store_sanitization_avoids_leakage() {
         let secret = "nvapi-super-confidential-token-999";
-        let raw_log = "Command failed: status 1, stderr='Invalid token nvapi-super-confidential-token-999'".to_string();
-        let sanitized = crate::platform::credentials::CredentialStore::sanitize_secret_in_message(&raw_log, secret);
-        assert!(!sanitized.contains(secret), "Segredo jamais deve vazar nos logs/mensagens");
+        let raw_log =
+            "Command failed: status 1, stderr='Invalid token nvapi-super-confidential-token-999'"
+                .to_string();
+        let sanitized = crate::platform::credentials::CredentialStore::sanitize_secret_in_message(
+            &raw_log, secret,
+        );
+        assert!(
+            !sanitized.contains(secret),
+            "Segredo jamais deve vazar nos logs/mensagens"
+        );
         assert!(sanitized.contains("[PROTECTED_KEY]"));
     }
 
@@ -1134,11 +1235,16 @@ mod tests {
         let _lock = test_helpers::TEST_LOCK.lock().unwrap();
         test_helpers::set_test_mode(1); // Present
 
-        let temp_dir = std::env::temp_dir().join(format!("tod_present_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("tod_present_test_{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
-        let store_res = CredentialStore::store_secret(&temp_dir, "nvidia_api_key", "nvapi-secret-ok-123");
-        assert!(store_res.is_ok(), "Keyring presente deve salvar com sucesso");
+        let store_res =
+            CredentialStore::store_secret(&temp_dir, "nvidia_api_key", "nvapi-secret-ok-123");
+        assert!(
+            store_res.is_ok(),
+            "Keyring presente deve salvar com sucesso"
+        );
 
         let read_res = CredentialStore::get_secret(&temp_dir, "nvidia_api_key");
         assert_eq!(read_res.unwrap(), Some("nvapi-secret-ok-123".to_string()));
@@ -1159,17 +1265,25 @@ mod tests {
         let _lock = test_helpers::TEST_LOCK.lock().unwrap();
         test_helpers::set_test_mode(2); // Absent
 
-        let temp_dir = std::env::temp_dir().join(format!("tod_absent_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("tod_absent_test_{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
-        let store_res = CredentialStore::store_secret(&temp_dir, "nvidia_api_key", "nvapi-secret-absent-123");
-        assert!(store_res.is_err(), "Keyring ausente DEVE falhar fechado (fail-closed)");
+        let store_res =
+            CredentialStore::store_secret(&temp_dir, "nvidia_api_key", "nvapi-secret-absent-123");
+        assert!(
+            store_res.is_err(),
+            "Keyring ausente DEVE falhar fechado (fail-closed)"
+        );
         let err = store_res.err().unwrap();
         assert_eq!(err.error_code(), "CREDENTIAL_SECURITY_ERROR");
 
         // Verify that NO plaintext or insecure file was generated
         let modern_vault = temp_dir.join(".vault_secure.enc");
-        assert!(!modern_vault.exists(), "Nenhum arquivo inseguro deve ser gerado no modo fail-closed");
+        assert!(
+            !modern_vault.exists(),
+            "Nenhum arquivo inseguro deve ser gerado no modo fail-closed"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
         test_helpers::reset_test_mode();
@@ -1181,17 +1295,22 @@ mod tests {
         let _lock = test_helpers::TEST_LOCK.lock().unwrap();
         test_helpers::set_test_mode(3); // Locked
 
-        let temp_dir = std::env::temp_dir().join(format!("tod_locked_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("tod_locked_test_{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
-        let store_res = CredentialStore::store_secret(&temp_dir, "nvidia_api_key", "nvapi-secret-locked-123");
+        let store_res =
+            CredentialStore::store_secret(&temp_dir, "nvidia_api_key", "nvapi-secret-locked-123");
         assert!(store_res.is_err(), "Keyring bloqueado DEVE falhar fechado");
         let err = store_res.err().unwrap();
         assert_eq!(err.error_code(), "CREDENTIAL_SECURITY_ERROR");
         assert!(err.to_string().contains("bloqueado"));
 
         let modern_vault = temp_dir.join(".vault_secure.enc");
-        assert!(!modern_vault.exists(), "Nenhum arquivo inseguro deve ser gerado quando o cofre estiver bloqueado");
+        assert!(
+            !modern_vault.exists(),
+            "Nenhum arquivo inseguro deve ser gerado quando o cofre estiver bloqueado"
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
         test_helpers::reset_test_mode();
@@ -1203,11 +1322,16 @@ mod tests {
         let _lock = test_helpers::TEST_LOCK.lock().unwrap();
         test_helpers::set_test_mode(4); // Unavailable
 
-        let temp_dir = std::env::temp_dir().join(format!("tod_unavail_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("tod_unavail_test_{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
-        let store_res = CredentialStore::store_secret(&temp_dir, "nvidia_api_key", "nvapi-secret-unavail-123");
-        assert!(store_res.is_err(), "Keyring indisponível DEVE falhar fechado");
+        let store_res =
+            CredentialStore::store_secret(&temp_dir, "nvidia_api_key", "nvapi-secret-unavail-123");
+        assert!(
+            store_res.is_err(),
+            "Keyring indisponível DEVE falhar fechado"
+        );
         let err = store_res.err().unwrap();
         assert_eq!(err.error_code(), "CREDENTIAL_SECURITY_ERROR");
 
@@ -1220,12 +1344,16 @@ mod tests {
         use crate::platform::credentials::{CredentialStore, test_helpers};
         let _lock = test_helpers::TEST_LOCK.lock().unwrap();
         test_helpers::reset_test_mode();
-        let temp_dir = std::env::temp_dir().join(format!("tod_legacy_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("tod_legacy_test_{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
         // Simulate legacy .vault_secure.enc exists on disk with saved key
         let mut mock_legacy = std::collections::HashMap::new();
-        mock_legacy.insert("nvidia_api_key".to_string(), "nvapi-legacy-migrated-key-456".to_string());
+        mock_legacy.insert(
+            "nvidia_api_key".to_string(),
+            "nvapi-legacy-migrated-key-456".to_string(),
+        );
 
         let legacy_file = temp_dir.join(".vault_secure.enc");
         let write_res = CredentialStore::write_test_legacy_file(&legacy_file, &mock_legacy);
@@ -1234,7 +1362,10 @@ mod tests {
         // get_secret should recover the key from legacy storage without data loss
         let recovered = CredentialStore::get_secret(&temp_dir, "nvidia_api_key");
         assert!(recovered.is_ok());
-        assert_eq!(recovered.unwrap(), Some("nvapi-legacy-migrated-key-456".to_string()));
+        assert_eq!(
+            recovered.unwrap(),
+            Some("nvapi-legacy-migrated-key-456".to_string())
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1253,27 +1384,44 @@ mod tests {
     #[tokio::test]
     async fn test_agent_engines_discovery() {
         let agents = crate::engines::AgentManager::list_agents().await;
-        assert_eq!(agents.len(), 4, "Deve detectar exatamente os 4 agentes principais");
+        assert_eq!(
+            agents.len(),
+            4,
+            "Deve detectar exatamente os 4 agentes principais"
+        );
 
-        let codex = agents.iter().find(|a| a.id == "codex").expect("Codex deve estar presente");
+        let codex = agents
+            .iter()
+            .find(|a| a.id == "codex")
+            .expect("Codex deve estar presente");
         assert_eq!(codex.name, "OpenAI Codex");
         assert!(codex.is_subscription);
 
-        let agy = agents.iter().find(|a| a.id == "antigravity").expect("Google Antigravity deve estar presente");
+        let agy = agents
+            .iter()
+            .find(|a| a.id == "antigravity")
+            .expect("Google Antigravity deve estar presente");
         assert_eq!(agy.name, "Google Antigravity");
         assert!(agy.is_subscription);
 
-        let claude = agents.iter().find(|a| a.id == "claude_code").expect("Claude Code deve estar presente");
+        let claude = agents
+            .iter()
+            .find(|a| a.id == "claude_code")
+            .expect("Claude Code deve estar presente");
         assert_eq!(claude.name, "Claude Code");
         assert!(claude.is_subscription);
 
-        let opencode = agents.iter().find(|a| a.id == "opencode").expect("OpenCode deve estar presente");
+        let opencode = agents
+            .iter()
+            .find(|a| a.id == "opencode")
+            .expect("OpenCode deve estar presente");
         assert_eq!(opencode.name, "OpenCode");
     }
 
     #[test]
     fn test_local_image_editing_engine() {
-        let temp_dir = std::env::temp_dir().join(format!("tod_img_edit_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("tod_img_edit_test_{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
         // 1. Create a synthetic test image (200x150 RGBA)
@@ -1282,7 +1430,8 @@ mod tests {
             *pixel = image::Rgba([50, 100, 150, 255]);
         }
         let input_path = temp_dir.join("test_src.png");
-        img.save(&input_path).expect("Falha ao salvar imagem de teste");
+        img.save(&input_path)
+            .expect("Falha ao salvar imagem de teste");
 
         // 2. Perform editing: Crop to (10, 10, 100, 80), rotate 90 deg, brighten +20, resize to 120x120
         let output_path = temp_dir.join("test_edited.jpg");
@@ -1307,7 +1456,8 @@ mod tests {
             quality: Some(85),
         };
 
-        let res = crate::engines::ImageEngine::edit_image(edit_opts).expect("Falha na edição de imagem");
+        let res =
+            crate::engines::ImageEngine::edit_image(edit_opts).expect("Falha na edição de imagem");
         assert_eq!(res.width, 120);
         assert_eq!(res.height, 120);
         assert!(res.file_size_bytes > 0);
@@ -1331,22 +1481,44 @@ mod tests {
         };
         let comp_json = serde_json::to_string(&comp).unwrap();
 
+        let source_dir =
+            std::env::temp_dir().join(format!("tod_asset_integration_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&source_dir).unwrap();
+        let source_asset = source_dir.join("asset.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([21, 245, 186, 255]))
+            .save(&source_asset)
+            .unwrap();
+
         let updated_json = crate::commands::add_asset_to_motion_composition(
             comp_json,
-            "/path/to/asset.png".into(),
+            source_asset.to_string_lossy().to_string(),
             Some("zoom_in".into()),
-        ).expect("Falha ao inserir asset na composição");
+        )
+        .expect("Falha ao inserir asset na composição");
 
-        let updated: crate::domain::MotionComposition = serde_json::from_str(&updated_json).unwrap();
+        let updated: crate::domain::MotionComposition =
+            serde_json::from_str(&updated_json).unwrap();
         assert_eq!(updated.scenes.len(), 1);
         assert_eq!(updated.scenes[0].layers.len(), 1);
         assert_eq!(updated.scenes[0].layers[0].layer_type, "image");
-        assert_eq!(updated.scenes[0].layers[0].content, "/path/to/asset.png");
+        // O asset é copiado para a pasta gerenciada; o conteúdo aponta para a cópia.
+        let managed = std::path::PathBuf::from(&updated.scenes[0].layers[0].content);
+        assert!(managed.is_file());
+        assert!(
+            managed.starts_with(
+                crate::platform::PathManager::assets_dir()
+                    .canonicalize()
+                    .unwrap()
+            )
+        );
+        let _ = std::fs::remove_file(&managed);
+        let _ = std::fs::remove_dir_all(&source_dir);
     }
 
     #[tokio::test]
     async fn test_motion_engine_render_with_image_layer() {
-        let temp_dir = std::env::temp_dir().join(format!("tod_motion_img_test_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("tod_motion_img_test_{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
         // 1. Create a synthetic test image to be embedded as layer
@@ -1355,7 +1527,8 @@ mod tests {
             *pixel = image::Rgba([21, 245, 186, 255]); // Mint color
         }
         let image_layer_path = temp_dir.join("layer_badge.png");
-        img.save(&image_layer_path).expect("Falha ao salvar layer badge");
+        img.save(&image_layer_path)
+            .expect("Falha ao salvar layer badge");
 
         // 2. Build composition with background and image layer
         let comp = crate::domain::MotionComposition {
@@ -1366,71 +1539,84 @@ mod tests {
             fps: 30,
             duration_sec: 1.0,
             background_color: "#0B0F10".into(),
-            scenes: vec![
-                crate::domain::MotionScene {
-                    id: "sc-1".into(),
-                    title: "Cena 1".into(),
+            scenes: vec![crate::domain::MotionScene {
+                id: "sc-1".into(),
+                title: "Cena 1".into(),
+                start_time: 0.0,
+                duration_sec: 1.0,
+                layers: vec![crate::domain::MotionLayer {
+                    id: "l-img".into(),
+                    layer_type: "image".into(),
+                    name: "Badge".into(),
+                    content: image_layer_path.to_string_lossy().to_string(),
                     start_time: 0.0,
                     duration_sec: 1.0,
-                    layers: vec![
-                        crate::domain::MotionLayer {
-                            id: "l-img".into(),
-                            layer_type: "image".into(),
-                            name: "Badge".into(),
-                            content: image_layer_path.to_string_lossy().to_string(),
-                            start_time: 0.0,
-                            duration_sec: 1.0,
-                            x: 0.5,
-                            y: 0.5,
-                            width: 0.5,
-                            height: 0.5,
-                            opacity: 1.0,
-                            scale: 1.0,
-                            rotation: 0.0,
-                            color: "#ffffff".into(),
-                            font_size: None,
-                            font_family: None,
-                            animation: Some(crate::domain::MotionAnimation {
-                                effect: "fade_in".into(),
-                                easing: "ease_in_out".into(),
-                                duration_sec: 0.5,
-                                delay_sec: 0.0,
-                            }),
-                            z_index: 0,
-                            background_color: None,
-                            border_radius: None,
-                            border_width: None,
-                            border_color: None,
-                            gradient: None,
-                            shadow: None,
-                            component_type: None,
-                        },
-                    ],
-                },
-            ],
+                    x: 0.5,
+                    y: 0.5,
+                    width: 0.5,
+                    height: 0.5,
+                    opacity: 1.0,
+                    scale: 1.0,
+                    rotation: 0.0,
+                    color: "#ffffff".into(),
+                    asset_id: None,
+                    font_size: None,
+                    font_family: None,
+                    font_weight: None,
+                    text_align: None,
+                    animation: Some(crate::domain::MotionAnimation {
+                        effect: "fade_in".into(),
+                        easing: "ease_in_out".into(),
+                        duration_sec: 0.5,
+                        delay_sec: 0.0,
+                    }),
+                    z_index: 0,
+                    background_color: None,
+                    border_radius: None,
+                    border_width: None,
+                    border_color: None,
+                    gradient: None,
+                    shadow: None,
+                    component_type: None,
+                    component_data: None,
+                }],
+            }],
             audio_track: None,
         };
 
         let opts = crate::domain::RenderMotionOptions {
             project_id: None,
             composition_json: serde_json::to_string(&comp).unwrap(),
+            source_json: None,
             output_filename: "motion_with_image.mp4".into(),
             format: "mp4".into(),
             quality: "standard".into(),
         };
 
         let cancel_token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let res = crate::engines::MotionEngine::render_to_mp4(&opts, &temp_dir, cancel_token, |_| {}).await;
-        assert!(res.is_ok(), "Renderização com camada de imagem deve ter sucesso: {:?}", res.err());
+        let res =
+            crate::engines::MotionEngine::render_to_mp4(&opts, &temp_dir, cancel_token, |_| {})
+                .await;
+        assert!(
+            res.is_ok(),
+            "Renderização com camada de imagem deve ter sucesso: {:?}",
+            res.err()
+        );
 
         let out_video = temp_dir.join("motion_with_image.mp4");
         assert!(out_video.exists(), "Vídeo MP4 gerado deve existir no disco");
         let meta = std::fs::metadata(&out_video).unwrap();
-        assert!(meta.len() > 1000, "Vídeo MP4 deve possuir tamanho válido maior que 1KB");
+        assert!(
+            meta.len() > 1000,
+            "Vídeo MP4 deve possuir tamanho válido maior que 1KB"
+        );
 
         // Verify video stream validity via MediaEngine
         let probe = crate::engines::MediaEngine::probe(&out_video.to_string_lossy()).await;
-        assert!(probe.is_ok(), "Probe FFprobe deve aprovar o vídeo MP4 gerado");
+        assert!(
+            probe.is_ok(),
+            "Probe FFprobe deve aprovar o vídeo MP4 gerado"
+        );
         let info = probe.unwrap();
         assert_eq!(info.format_name, "mov,mp4,m4a,3gp,3g2,mj2");
 
@@ -1439,7 +1625,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_reference_engine_multimodal_inspection() {
-        let temp_dir = std::env::temp_dir().join(format!("arce_test_refs_{}", uuid::Uuid::new_v4()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("arce_test_refs_{}", uuid::Uuid::new_v4()));
         let _ = std::fs::create_dir_all(&temp_dir);
 
         // 1. Synthetic image reference
@@ -1448,7 +1635,8 @@ mod tests {
         for p in img.pixels_mut() {
             *p = image::Rgba([15, 245, 186, 255]);
         }
-        img.save(&img_path).expect("Falha ao salvar sample_product.png");
+        img.save(&img_path)
+            .expect("Falha ao salvar sample_product.png");
 
         let img_ref = crate::engines::ReferenceEngine::inspect_reference_file(
             &img_path,
@@ -1461,7 +1649,10 @@ mod tests {
         assert_eq!(img_ref.file_type, crate::domain::ReferenceFileType::Image);
         assert_eq!(img_ref.width, Some(128));
         assert_eq!(img_ref.height, Some(128));
-        assert!(img_ref.preview_data_url.is_some(), "Thumbnail base64 deve ser gerado");
+        assert!(
+            img_ref.preview_data_url.is_some(),
+            "Thumbnail base64 deve ser gerado"
+        );
         assert!(img_ref.compatibility.agent_compatible);
         assert_eq!(img_ref.compatibility.mode, "multimodal_vision");
 
@@ -1485,8 +1676,14 @@ mod tests {
 
         // 3. Batch inspection
         let batch_items = vec![
-            (img_path.to_string_lossy().to_string(), crate::domain::ReferencePurpose::Product),
-            (txt_path.to_string_lossy().to_string(), crate::domain::ReferencePurpose::Instructions),
+            (
+                img_path.to_string_lossy().to_string(),
+                crate::domain::ReferencePurpose::Product,
+            ),
+            (
+                txt_path.to_string_lossy().to_string(),
+                crate::domain::ReferencePurpose::Instructions,
+            ),
         ];
 
         let batch_results = crate::engines::ReferenceEngine::inspect_multiple(
@@ -1497,8 +1694,14 @@ mod tests {
         .expect("Falha ao inspecionar lote de referências");
 
         assert_eq!(batch_results.len(), 2);
-        assert_eq!(batch_results[0].file_type, crate::domain::ReferenceFileType::Image);
-        assert_eq!(batch_results[1].file_type, crate::domain::ReferenceFileType::Text);
+        assert_eq!(
+            batch_results[0].file_type,
+            crate::domain::ReferenceFileType::Image
+        );
+        assert_eq!(
+            batch_results[1].file_type,
+            crate::domain::ReferenceFileType::Text
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -1560,15 +1763,138 @@ mod tests {
             created_at: "2026-10-29T12:00:00Z".into(),
         };
 
-        db.insert_generation_history(&entry).expect("Falha ao inserir histórico");
+        db.insert_generation_history(&entry)
+            .expect("Falha ao inserir histórico");
 
-        let list = db.list_generation_history(Some("image"), Some(10)).expect("Falha ao listar");
+        let list = db
+            .list_generation_history(Some("image"), Some(10))
+            .expect("Falha ao listar");
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].output_path.as_deref(), Some("/tmp/out.png"));
 
         // Verify deserialization of stored parameters with references
         let parsed: crate::domain::NvidiaImageGenOptions =
-            serde_json::from_str(&list[0].parameters_json.clone().unwrap()).expect("Falha ao desserializar");
+            serde_json::from_str(&list[0].parameters_json.clone().unwrap())
+                .expect("Falha ao desserializar");
         assert_eq!(parsed.references.unwrap().len(), 1);
+    }
+
+    #[test]
+    fn motion_managed_paths_stay_under_tools_on_desk_data_and_cache() {
+        let data_path = crate::platform::PathManager::app_root_dir();
+        let cache_path = crate::platform::PathManager::cache_dir();
+        assert_eq!(
+            crate::platform::PathManager::motion_runtime_dir(),
+            data_path.join("motion").join("runtime")
+        );
+        assert_eq!(
+            crate::platform::PathManager::motion_browser_dir(),
+            cache_path.join("motion").join("playwright-browsers")
+        );
+        assert_eq!(
+            crate::platform::PathManager::motion_project_dir("project-1"),
+            data_path.join("projects").join("motion").join("project-1")
+        );
+    }
+
+    #[test]
+    fn motion_dependency_installs_only_the_exact_official_local_packages() {
+        assert_eq!(
+            crate::engines::DependencyManager::motion_package_install_specs(),
+            vec![
+                "@technomanceer/motion-core@1.1.1",
+                "@technomanceer/motion-cli@1.1.1",
+                "@technomanceer/motion-studio@1.1.1",
+                "@technomanceer/motion-studio-skills@1.1.1",
+            ]
+        );
+        let npm_args = crate::engines::DependencyManager::motion_npm_install_args(
+            std::path::Path::new("/tmp/toolsondesk-motion-runtime"),
+        );
+        assert_eq!(
+            npm_args
+                .iter()
+                .map(|value| value.to_string_lossy().to_string())
+                .collect::<Vec<_>>(),
+            vec![
+                "install",
+                "--prefix",
+                "/tmp/toolsondesk-motion-runtime",
+                "--save-exact",
+                "--ignore-scripts",
+                "--no-audit",
+                "--no-fund",
+                "--global=false",
+                "@technomanceer/motion-core@1.1.1",
+                "@technomanceer/motion-cli@1.1.1",
+                "@technomanceer/motion-studio@1.1.1",
+                "@technomanceer/motion-studio-skills@1.1.1",
+            ]
+        );
+        assert_eq!(
+            crate::engines::DependencyManager::motion_studio_init_args(),
+            vec![
+                "init",
+                "--profile=interactive",
+                "--agents=codex",
+                "--strict",
+                "--json"
+            ]
+        );
+    }
+
+    #[test]
+    fn motion_project_source_preserves_briefing_storyboard_scene_graph_and_asset_provenance() {
+        use crate::domain::{
+            MotionAgentSource, MotionProjectSource, MotionSourceAsset, MotionStoryboardScene,
+        };
+
+        let source = MotionProjectSource {
+            schema_version: 1,
+            briefing: "Vídeo Big O educativo".into(),
+            storyboard: vec![MotionStoryboardScene {
+                id: "scene-1".into(),
+                title: "Abertura".into(),
+                start_time: 0.0,
+                duration_sec: 2.0,
+                narration: Some("Complexidade constante".into()),
+                visual_description: "Um cartão entra pela esquerda".into(),
+            }],
+            scene_graph: crate::domain::MotionComposition {
+                id: "big-o".into(),
+                title: "Big O".into(),
+                width: 1080,
+                height: 1920,
+                fps: 30,
+                duration_sec: 2.0,
+                background_color: "#0B0F10".into(),
+                scenes: vec![],
+                audio_track: None,
+            },
+            assets: vec![MotionSourceAsset {
+                id: "logo".into(),
+                name: "Logo".into(),
+                file_path: "assets/logo.svg".into(),
+                mime_type: "image/svg+xml".into(),
+                sha256: "a".repeat(64),
+            }],
+            agent: MotionAgentSource {
+                id: "codex".into(),
+                name: "Codex".into(),
+                model: Some("authenticated-session".into()),
+                skill: "explainer-motion".into(),
+            },
+        };
+
+        let encoded = serde_json::to_string(&source).unwrap();
+        let decoded: MotionProjectSource = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded.briefing, source.briefing);
+        assert_eq!(
+            decoded.storyboard[0].narration,
+            source.storyboard[0].narration
+        );
+        assert_eq!(decoded.scene_graph.id, "big-o");
+        assert_eq!(decoded.assets[0].sha256.len(), 64);
+        assert_eq!(decoded.agent.skill, "explainer-motion");
     }
 }

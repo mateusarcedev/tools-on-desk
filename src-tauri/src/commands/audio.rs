@@ -76,7 +76,10 @@ pub async fn start_audio_trim(
     let task = Task {
         id: task_id.clone(),
         name: file_name,
-        op: format!("Corte ({:.1}s - {:.1}s)", options.start_seconds, options.end_seconds),
+        op: format!(
+            "Corte ({:.1}s - {:.1}s)",
+            options.start_seconds, options.end_seconds
+        ),
         mod_name: "audio".to_string(),
         status: TaskStatus::Waiting,
         progress: 0.0,

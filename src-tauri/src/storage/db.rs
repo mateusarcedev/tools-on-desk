@@ -6,7 +6,7 @@ use crate::error::AppResult;
 use crate::utils::sanitizer::sanitize_error_text;
 use chrono::Utc;
 use parking_lot::Mutex;
-use rusqlite::{params, Connection};
+use rusqlite::{Connection, params};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -381,32 +381,28 @@ impl Db {
         let conn = self.conn.lock();
 
         let sanitized_user_msg = sanitize_error_text(&entry.user_message);
-        let sanitized_technical = entry
-            .technical_details
-            .as_deref()
-            .map(sanitize_error_text);
-        let sanitized_stack = entry
-            .sanitized_stack
-            .as_deref()
-            .map(sanitize_error_text);
+        let sanitized_technical = entry.technical_details.as_deref().map(sanitize_error_text);
+        let sanitized_stack = entry.sanitized_stack.as_deref().map(sanitize_error_text);
 
         // Deduplication guard: ignore redundant duplicate within 3 seconds
-        let duplicate_count: i64 = conn.query_row(
-            r#"
+        let duplicate_count: i64 = conn
+            .query_row(
+                r#"
             SELECT COUNT(*) FROM error_logs
             WHERE error_code = ?1
               AND module = ?2
               AND (technical_details = ?3 OR user_message = ?4)
               AND created_at >= datetime('now', '-3 seconds')
             "#,
-            params![
-                entry.error_code,
-                entry.module,
-                sanitized_technical,
-                sanitized_user_msg
-            ],
-            |row| row.get(0),
-        ).unwrap_or(0);
+                params![
+                    entry.error_code,
+                    entry.module,
+                    sanitized_technical,
+                    sanitized_user_msg
+                ],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
 
         if duplicate_count > 0 {
             // Already logged by another layer (e.g. backend task + unhandled promise)
@@ -450,7 +446,7 @@ impl Db {
         let mut query = String::from(
             "SELECT id, created_at, severity, source, module, operation, task_id, error_code, \
              user_message, technical_details, sanitized_stack, status, app_version, resolved_at \
-             FROM error_logs WHERE 1=1"
+             FROM error_logs WHERE 1=1",
         );
         let mut params_vec: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
 
@@ -546,7 +542,10 @@ impl Db {
         Ok(results)
     }
 
-    pub fn get_all_error_logs_for_export(&self, filter: Option<&ErrorLogFilter>) -> AppResult<Vec<ErrorLogEntry>> {
+    pub fn get_all_error_logs_for_export(
+        &self,
+        filter: Option<&ErrorLogFilter>,
+    ) -> AppResult<Vec<ErrorLogEntry>> {
         let mut filter_copy = filter.cloned().unwrap_or_default();
         filter_copy.limit = Some(100_000);
         filter_copy.offset = Some(0);
@@ -621,12 +620,24 @@ impl Db {
         let conn = self.conn.lock();
 
         let total: i64 = conn.query_row("SELECT COUNT(*) FROM error_logs", [], |r| r.get(0))?;
-        let critical: i64 = conn.query_row("SELECT COUNT(*) FROM error_logs WHERE severity = 'CRITICAL'", [], |r| r.get(0))?;
-        let unresolved: i64 = conn.query_row("SELECT COUNT(*) FROM error_logs WHERE status = 'UNRESOLVED'", [], |r| r.get(0))?;
+        let critical: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM error_logs WHERE severity = 'CRITICAL'",
+            [],
+            |r| r.get(0),
+        )?;
+        let unresolved: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM error_logs WHERE status = 'UNRESOLVED'",
+            [],
+            |r| r.get(0),
+        )?;
 
         // Calculate size from SQLite page count and page size
-        let page_count: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap_or(0);
-        let page_size: i64 = conn.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap_or(4096);
+        let page_count: i64 = conn
+            .query_row("PRAGMA page_count", [], |r| r.get(0))
+            .unwrap_or(0);
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |r| r.get(0))
+            .unwrap_or(4096);
         let size_bytes = page_count * page_size;
 
         Ok(ErrorLogStats {
@@ -697,7 +708,8 @@ impl Db {
 
     pub fn insert_creative_project(&self, project: &CreativeProject) -> AppResult<()> {
         let conn = self.conn.lock();
-        let skills_json = serde_json::to_string(&project.skills_used).unwrap_or_else(|_| "[]".into());
+        let skills_json =
+            serde_json::to_string(&project.skills_used).unwrap_or_else(|_| "[]".into());
         conn.execute(
             r#"
             INSERT INTO creative_projects (
@@ -769,7 +781,10 @@ impl Db {
         }
     }
 
-    pub fn list_creative_projects(&self, project_type: Option<&str>) -> AppResult<Vec<CreativeProject>> {
+    pub fn list_creative_projects(
+        &self,
+        project_type: Option<&str>,
+    ) -> AppResult<Vec<CreativeProject>> {
         let conn = self.conn.lock();
         let query = if let Some(pt) = project_type {
             let mut stmt = conn.prepare(
@@ -783,7 +798,8 @@ impl Db {
             )?;
             let rows = stmt.query_map(params![pt], |row| {
                 let skills_str: String = row.get(11)?;
-                let skills_used: Vec<String> = serde_json::from_str(&skills_str).unwrap_or_default();
+                let skills_used: Vec<String> =
+                    serde_json::from_str(&skills_str).unwrap_or_default();
                 Ok(CreativeProject {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -822,7 +838,8 @@ impl Db {
             )?;
             let rows = stmt.query_map([], |row| {
                 let skills_str: String = row.get(11)?;
-                let skills_used: Vec<String> = serde_json::from_str(&skills_str).unwrap_or_default();
+                let skills_used: Vec<String> =
+                    serde_json::from_str(&skills_str).unwrap_or_default();
                 Ok(CreativeProject {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -855,7 +872,8 @@ impl Db {
 
     pub fn update_creative_project(&self, project: &CreativeProject) -> AppResult<()> {
         let conn = self.conn.lock();
-        let skills_json = serde_json::to_string(&project.skills_used).unwrap_or_else(|_| "[]".into());
+        let skills_json =
+            serde_json::to_string(&project.skills_used).unwrap_or_else(|_| "[]".into());
         let now = Utc::now().to_rfc3339();
         conn.execute(
             r#"
@@ -904,7 +922,10 @@ impl Db {
     pub fn delete_creative_project(&self, id: &str) -> AppResult<()> {
         let conn = self.conn.lock();
         conn.execute("DELETE FROM creative_projects WHERE id = ?1", params![id])?;
-        conn.execute("DELETE FROM creative_assets WHERE project_id = ?1", params![id])?;
+        conn.execute(
+            "DELETE FROM creative_assets WHERE project_id = ?1",
+            params![id],
+        )?;
         Ok(())
     }
 
@@ -1003,7 +1024,10 @@ impl Db {
         Ok(())
     }
 
-    pub fn insert_generation_history(&self, entry: &CreativeGenerationHistoryEntry) -> AppResult<()> {
+    pub fn insert_generation_history(
+        &self,
+        entry: &CreativeGenerationHistoryEntry,
+    ) -> AppResult<()> {
         let conn = self.conn.lock();
         conn.execute(
             r#"
@@ -1031,7 +1055,11 @@ impl Db {
         Ok(())
     }
 
-    pub fn list_generation_history(&self, modality: Option<&str>, limit: Option<usize>) -> AppResult<Vec<CreativeGenerationHistoryEntry>> {
+    pub fn list_generation_history(
+        &self,
+        modality: Option<&str>,
+        limit: Option<usize>,
+    ) -> AppResult<Vec<CreativeGenerationHistoryEntry>> {
         let conn = self.conn.lock();
         let max = limit.unwrap_or(50);
         let mut list = Vec::new();

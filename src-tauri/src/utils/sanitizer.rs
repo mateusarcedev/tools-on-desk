@@ -1,63 +1,74 @@
-use std::sync::LazyLock;
 use regex::Regex;
+use std::sync::LazyLock;
 
 static SENSITIVE_KEY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"(?i)(password|passwd|secret|api[_-]?key|bearer|token|auth|credentials|access_token|refresh_token|session(_?id)?)\s*[:=]\s*([^\[\s,;]+)"#)
         .unwrap()
 });
 
-static NVIDIA_KEY_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"nvapi-[A-Za-z0-9_-]{20,}"#).unwrap()
-});
+static NVIDIA_KEY_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"nvapi-[A-Za-z0-9_-]{20,}"#).unwrap());
 
-static AUTH_HEADER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(authorization\s*:\s*)([^\[\r\n,;]+)"#).unwrap()
-});
+static AUTH_HEADER_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)(authorization\s*:\s*)([^\[\r\n,;]+)"#).unwrap());
 
-static COOKIE_HEADER_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)(cookie|set-cookie)\s*:\s*([^\[\r\n;]+)"#).unwrap()
-});
+static COOKIE_HEADER_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)(cookie|set-cookie)\s*:\s*([^\[\r\n;]+)"#).unwrap());
 
 static PRIVATE_KEY_BLOCK_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"#).unwrap()
+    Regex::new(r#"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"#)
+        .unwrap()
 });
 
-static URL_CREDENTIAL_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"https?://[^:\s]+:[^@\s]+@"#).unwrap()
-});
+static URL_CREDENTIAL_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"https?://[^:\s]+:[^@\s]+@"#).unwrap());
 
-static USER_PATH_WIN_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?i)[a-zA-Z]:\\Users\\[^\\]+\\"#).unwrap()
-});
+static USER_PATH_WIN_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)[a-zA-Z]:\\Users\\[^\\]+\\"#).unwrap());
 
-static USER_PATH_UNIX_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"/home/[^/]+/"#).unwrap()
-});
+static USER_PATH_UNIX_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"/home/[^/]+/"#).unwrap());
 
 pub fn sanitize_error_text(text: &str) -> String {
     let mut sanitized = text.to_string();
 
     // 1. Mask Private Key blocks
-    sanitized = PRIVATE_KEY_BLOCK_REGEX.replace_all(&sanitized, "[REDACTED_PRIVATE_KEY]").to_string();
+    sanitized = PRIVATE_KEY_BLOCK_REGEX
+        .replace_all(&sanitized, "[REDACTED_PRIVATE_KEY]")
+        .to_string();
 
     // 1b. Mask NVIDIA API keys
-    sanitized = NVIDIA_KEY_REGEX.replace_all(&sanitized, "[PROTECTED_NVIDIA_KEY]").to_string();
+    sanitized = NVIDIA_KEY_REGEX
+        .replace_all(&sanitized, "[PROTECTED_NVIDIA_KEY]")
+        .to_string();
 
     // 2. Mask URL credentials (e.g. https://user:pass@example.com -> https://[REDACTED]@example.com)
-    sanitized = URL_CREDENTIAL_REGEX.replace_all(&sanitized, "https://[REDACTED]@").to_string();
+    sanitized = URL_CREDENTIAL_REGEX
+        .replace_all(&sanitized, "https://[REDACTED]@")
+        .to_string();
 
     // 3. Mask HTTP Authorization headers
-    sanitized = AUTH_HEADER_REGEX.replace_all(&sanitized, "$1[REDACTED]").to_string();
+    sanitized = AUTH_HEADER_REGEX
+        .replace_all(&sanitized, "$1[REDACTED]")
+        .to_string();
 
     // 4. Mask Cookie headers
-    sanitized = COOKIE_HEADER_REGEX.replace_all(&sanitized, "$1: [REDACTED]").to_string();
+    sanitized = COOKIE_HEADER_REGEX
+        .replace_all(&sanitized, "$1: [REDACTED]")
+        .to_string();
 
     // 5. Mask sensitive keys and values
-    sanitized = SENSITIVE_KEY_REGEX.replace_all(&sanitized, "$1=[REDACTED]").to_string();
+    sanitized = SENSITIVE_KEY_REGEX
+        .replace_all(&sanitized, "$1=[REDACTED]")
+        .to_string();
 
     // 6. Mask personal user filesystem paths
-    sanitized = USER_PATH_WIN_REGEX.replace_all(&sanitized, "C:\\Users\\[USER]\\").to_string();
-    sanitized = USER_PATH_UNIX_REGEX.replace_all(&sanitized, "/home/[USER]/").to_string();
+    sanitized = USER_PATH_WIN_REGEX
+        .replace_all(&sanitized, "C:\\Users\\[USER]\\")
+        .to_string();
+    sanitized = USER_PATH_UNIX_REGEX
+        .replace_all(&sanitized, "/home/[USER]/")
+        .to_string();
 
     // 7. Limit length to 8192 chars to prevent storage exhaustion
     if sanitized.len() > 8192 {

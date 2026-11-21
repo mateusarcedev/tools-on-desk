@@ -3,8 +3,8 @@ use crate::engines::ExternalToolManager;
 use crate::error::{AppError, AppResult};
 use regex::Regex;
 use std::path::Path;
-use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 pub struct MotionEngine;
 
@@ -19,7 +19,9 @@ impl MotionEngine {
         F: Fn(f64) + Send + Sync + 'static,
     {
         let composition: MotionComposition = serde_json::from_str(&options.composition_json)
-            .map_err(|e| AppError::Creative(format!("JSON de composição motion inválido: {}", e)))?;
+            .map_err(|e| {
+                AppError::Creative(format!("JSON de composição motion inválido: {}", e))
+            })?;
 
         let _ = std::fs::create_dir_all(output_dir);
         let ffmpeg_path = ExternalToolManager::get_ffmpeg()?;
@@ -41,7 +43,10 @@ impl MotionEngine {
             "-f".to_string(),
             "lavfi".to_string(),
             "-i".to_string(),
-            format!("color=c={}:s={}x{}:d={}:r={}", bg_color, width, height, duration, fps),
+            format!(
+                "color=c={}:s={}x{}:d={}:r={}",
+                bg_color, width, height, duration, fps
+            ),
         ];
 
         // Gather additional inputs (images/audio)
@@ -128,7 +133,6 @@ impl MotionEngine {
                         ));
 
                         last_stream = next_stream;
-                        
                     }
                 }
             }
@@ -208,17 +212,22 @@ impl MotionEngine {
                     progress_runner(prog);
                 }
             },
-        ).await?;
+        )
+        .await?;
 
         // Verify output file
         if !target_path.is_file() {
-            return Err(AppError::Creative("Renderização finalizada mas arquivo MP4 não foi encontrado no disco.".into()));
+            return Err(AppError::Creative(
+                "Renderização finalizada mas arquivo MP4 não foi encontrado no disco.".into(),
+            ));
         }
 
         let meta = std::fs::metadata(&target_path)?;
         if meta.len() == 0 {
             let _ = std::fs::remove_file(&target_path);
-            return Err(AppError::Creative("Renderização gerou um arquivo vazio corrompido.".into()));
+            return Err(AppError::Creative(
+                "Renderização gerou um arquivo vazio corrompido.".into(),
+            ));
         }
 
         progress_ref(1.0);
@@ -293,6 +302,9 @@ mod tests {
     fn test_sanitize_color_and_drawtext() {
         assert_eq!(sanitize_color("#15F5BA"), "0x15F5BA");
         assert_eq!(sanitize_color("#000000"), "0x000000");
-        assert_eq!(sanitize_drawtext_content("Preço: 50% OFF!"), "Preço\\: 50\\% OFF!");
+        assert_eq!(
+            sanitize_drawtext_content("Preço: 50% OFF!"),
+            "Preço\\: 50\\% OFF!"
+        );
     }
 }

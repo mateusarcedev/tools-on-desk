@@ -32,7 +32,10 @@ impl AgentManager {
             "antigravity" => Ok(AntigravityDriver::detect().await),
             "claude_code" | "claude" => Ok(ClaudeCodeDriver::detect().await),
             "opencode" => Ok(OpenCodeDriver::detect().await),
-            other => Err(AppError::InvalidInput(format!("Agente desconhecido: {}", other))),
+            other => Err(AppError::InvalidInput(format!(
+                "Agente desconhecido: {}",
+                other
+            ))),
         }
     }
 
@@ -44,10 +47,17 @@ impl AgentManager {
     ) -> AppResult<String> {
         match agent_id {
             "codex" => CodexDriver::execute_prompt(prompt, model, system_instruction).await,
-            "antigravity" => AntigravityDriver::execute_prompt(prompt, model, system_instruction).await,
-            "claude_code" | "claude" => ClaudeCodeDriver::execute_prompt(prompt, model, system_instruction).await,
+            "antigravity" => {
+                AntigravityDriver::execute_prompt(prompt, model, system_instruction).await
+            }
+            "claude_code" | "claude" => {
+                ClaudeCodeDriver::execute_prompt(prompt, model, system_instruction).await
+            }
             "opencode" => OpenCodeDriver::execute_prompt(prompt, model, system_instruction).await,
-            other => Err(AppError::InvalidInput(format!("Agente desconhecido: {}", other))),
+            other => Err(AppError::InvalidInput(format!(
+                "Agente desconhecido: {}",
+                other
+            ))),
         }
     }
 
@@ -112,8 +122,24 @@ Não inclua textos fora dessa estrutura."#;
         }
 
         let response = match agent_id {
-            "codex" => CodexDriver::execute_prompt_with_images(&user_prompt, None, Some(sys_prompt), &image_paths).await?,
-            "antigravity" => AntigravityDriver::execute_prompt_with_images(&user_prompt, None, Some(sys_prompt), &image_paths).await?,
+            "codex" => {
+                CodexDriver::execute_prompt_with_images(
+                    &user_prompt,
+                    None,
+                    Some(sys_prompt),
+                    &image_paths,
+                )
+                .await?
+            }
+            "antigravity" => {
+                AntigravityDriver::execute_prompt_with_images(
+                    &user_prompt,
+                    None,
+                    Some(sys_prompt),
+                    &image_paths,
+                )
+                .await?
+            }
             _ => Self::execute_prompt(agent_id, &user_prompt, None, Some(sys_prompt)).await?,
         };
 

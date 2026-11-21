@@ -19,8 +19,8 @@ pub struct PosterOptions {
     pub dot_pitch_mm: Option<f64>, // spacing between dots in mm (e.g. 4.0)
     pub min_dot_size: Option<f64>, // 0.0 to 1.0
     pub max_dot_size: Option<f64>, // 0.0 to 1.0
-    pub brightness: Option<f64>,   // -100 to 100
-    pub contrast: Option<f64>,     // -100 to 100
+    pub brightness: Option<f64>, // -100 to 100
+    pub contrast: Option<f64>, // -100 to 100
     pub invert: Option<bool>,
     pub intensity: Option<f64>,
     pub dot_color: Option<String>, // hex e.g. "#000000"

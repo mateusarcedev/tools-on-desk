@@ -69,7 +69,10 @@ impl AppError {
             AppError::Dependency(msg) => {
                 if msg.contains("não encontrada") || msg.contains("not found") {
                     "DEPENDENCY_NOT_FOUND"
-                } else if msg.contains("hash") || msg.contains("integridade") || msg.contains("checksum") {
+                } else if msg.contains("hash")
+                    || msg.contains("integridade")
+                    || msg.contains("checksum")
+                {
                     "DEPENDENCY_HASH_MISMATCH"
                 } else if msg.contains("download") || msg.contains("baixar") {
                     "DEPENDENCY_DOWNLOAD_FAILED"
@@ -103,7 +106,10 @@ impl AppError {
                     "NVIDIA_RATE_LIMIT"
                 } else if msg.contains("402") || msg.contains("quota") || msg.contains("crédito") {
                     "NVIDIA_QUOTA_EXCEEDED"
-                } else if msg.contains("404") || msg.contains("não disponível") || msg.contains("indisponível") {
+                } else if msg.contains("404")
+                    || msg.contains("não disponível")
+                    || msg.contains("indisponível")
+                {
                     "NVIDIA_MODEL_UNAVAILABLE"
                 } else {
                     "NVIDIA_API_ERROR"
@@ -128,10 +134,14 @@ impl AppError {
             AppError::Dependency(msg) => msg.clone(),
             AppError::InvalidInput(msg) => msg.clone(),
             AppError::Canceled => "A operação foi cancelada antes da conclusão.".to_string(),
-            AppError::TaskNotFound(id) => format!("A tarefa '{}' não foi localizada no sistema.", id),
+            AppError::TaskNotFound(id) => {
+                format!("A tarefa '{}' não foi localizada no sistema.", id)
+            }
             AppError::Io(e) => format!("Não foi possível acessar o arquivo no disco: {}", e),
             AppError::Database(e) => format!("Falha de acesso ao banco de dados local: {}", e),
-            AppError::Clipboard(e) => format!("Não foi possível acessar a área de transferência: {}", e),
+            AppError::Clipboard(e) => {
+                format!("Não foi possível acessar a área de transferência: {}", e)
+            }
             AppError::Image(e) => format!("Falha ao processar imagem: {}", e),
             AppError::Nvidia(e) => format!("Falha na integração com NVIDIA AI: {}", e),
             AppError::Creative(e) => format!("Creative Studio: {}", e),

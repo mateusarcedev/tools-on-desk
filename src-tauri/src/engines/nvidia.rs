@@ -68,8 +68,9 @@ impl NvidiaAIProvider {
         let key = if let Some(k) = override_key {
             k.to_string()
         } else {
-            SecureVault::get_secret(app_data_dir, NVIDIA_KEY_SECRET_NAME)?
-                .ok_or_else(|| AppError::Nvidia("Nenhuma chave de API da NVIDIA configurada.".into()))?
+            SecureVault::get_secret(app_data_dir, NVIDIA_KEY_SECRET_NAME)?.ok_or_else(|| {
+                AppError::Nvidia("Nenhuma chave de API da NVIDIA configurada.".into())
+            })?
         };
 
         let client = reqwest::Client::builder()
@@ -302,10 +303,18 @@ impl NvidiaAIProvider {
         output_dir: &Path,
     ) -> AppResult<NvidiaImageGenResult> {
         let start_time = Instant::now();
-        let key = SecureVault::get_secret(app_data_dir, NVIDIA_KEY_SECRET_NAME)?
-            .ok_or_else(|| AppError::Nvidia("Chave NVIDIA não configurada. Insira sua chave em Configurações > NVIDIA AI.".into()))?;
+        let key =
+            SecureVault::get_secret(app_data_dir, NVIDIA_KEY_SECRET_NAME)?.ok_or_else(|| {
+                AppError::Nvidia(
+                    "Chave NVIDIA não configurada. Insira sua chave em Configurações > NVIDIA AI."
+                        .into(),
+                )
+            })?;
 
-        let model_id = options.model_id.clone().unwrap_or_else(|| "black-forest-labs/flux.1-schnell".into());
+        let model_id = options
+            .model_id
+            .clone()
+            .unwrap_or_else(|| "black-forest-labs/flux.1-schnell".into());
         let endpoint = format!("{}/{}", NVIDIA_GENAI_BASE_URL, model_id);
 
         let client = reqwest::Client::builder()
@@ -317,15 +326,33 @@ impl NvidiaAIProvider {
         let mut final_prompt = options.prompt.clone();
         if let Some(style) = &options.style_preset {
             let enhancement = match style.to_lowercase().as_str() {
-                "publicitário" | "advertising" => ", commercial advertising photography, professional studio lighting, 8k, sharp focus, award-winning ad",
-                "fotográfico" | "photographic" => ", 35mm photograph, realistic texture, cinematic depth of field, natural lighting, high dynamic range",
-                "cinematográfico" | "cinematic" => ", cinematic lighting, dramatic atmosphere, anamorphic lens, 8k resolution, color graded",
-                "minimalista" | "minimalist" => ", minimalist design, clean composition, soft ambient lighting, elegant, negative space",
-                "editorial" => ", high fashion editorial, vogue style, studio softbox, sophisticated color palette",
-                "ilustração" | "illustration" => ", high quality digital vector art, vibrant colors, clean contours, modern illustration",
-                "3d" => ", 3D octane render, raytracing, subsurface scattering, ambient occlusion, hyper-detailed",
-                "produto" | "product" => ", product photography, hero shot, clean background, reflections, soft studio light",
-                "social media" => ", eye-catching social media aesthetic, vibrant contrast, high engagement, punchy colors",
+                "publicitário" | "advertising" => {
+                    ", commercial advertising photography, professional studio lighting, 8k, sharp focus, award-winning ad"
+                }
+                "fotográfico" | "photographic" => {
+                    ", 35mm photograph, realistic texture, cinematic depth of field, natural lighting, high dynamic range"
+                }
+                "cinematográfico" | "cinematic" => {
+                    ", cinematic lighting, dramatic atmosphere, anamorphic lens, 8k resolution, color graded"
+                }
+                "minimalista" | "minimalist" => {
+                    ", minimalist design, clean composition, soft ambient lighting, elegant, negative space"
+                }
+                "editorial" => {
+                    ", high fashion editorial, vogue style, studio softbox, sophisticated color palette"
+                }
+                "ilustração" | "illustration" => {
+                    ", high quality digital vector art, vibrant colors, clean contours, modern illustration"
+                }
+                "3d" => {
+                    ", 3D octane render, raytracing, subsurface scattering, ambient occlusion, hyper-detailed"
+                }
+                "produto" | "product" => {
+                    ", product photography, hero shot, clean background, reflections, soft studio light"
+                }
+                "social media" => {
+                    ", eye-catching social media aesthetic, vibrant contrast, high engagement, punchy colors"
+                }
                 _ => "",
             };
             final_prompt.push_str(enhancement);
@@ -365,14 +392,22 @@ impl NvidiaAIProvider {
             .json(&payload)
             .send()
             .await
-            .map_err(|e| AppError::Nvidia(format!("Erro ao contatar API de imagem NVIDIA: {}", sanitize_error_text(&e.to_string()))))?;
+            .map_err(|e| {
+                AppError::Nvidia(format!(
+                    "Erro ao contatar API de imagem NVIDIA: {}",
+                    sanitize_error_text(&e.to_string())
+                ))
+            })?;
 
         let status = resp.status();
         if !status.is_success() {
             let err_body = resp.text().await.unwrap_or_default();
             let sanitized = sanitize_error_text(&err_body);
             if status.as_u16() == 401 {
-                return Err(AppError::Nvidia("Chave NVIDIA inválida ou sem permissão para modelos visuais (HTTP 401).".into()));
+                return Err(AppError::Nvidia(
+                    "Chave NVIDIA inválida ou sem permissão para modelos visuais (HTTP 401)."
+                        .into(),
+                ));
             } else if status.as_u16() == 402 || status.as_u16() == 403 {
                 return Err(AppError::Nvidia(format!(
                     "Acesso negado ou créditos insuficientes para o modelo '{}' na sua conta NVIDIA. O modelo requer cota ativa.",
@@ -381,12 +416,17 @@ impl NvidiaAIProvider {
             } else if status.as_u16() == 429 {
                 return Err(AppError::Nvidia("Limite de geração por minuto da NVIDIA atingido. Tente novamente em alguns segundos.".into()));
             } else {
-                return Err(AppError::Nvidia(format!("Falha na geração NVIDIA (HTTP {}): {}", status.as_u16(), sanitized)));
+                return Err(AppError::Nvidia(format!(
+                    "Falha na geração NVIDIA (HTTP {}): {}",
+                    status.as_u16(),
+                    sanitized
+                )));
             }
         }
 
-        let body_json: serde_json::Value = resp.json().await
-            .map_err(|e| AppError::Nvidia(format!("Resposta inválida do serviço de imagem: {}", e)))?;
+        let body_json: serde_json::Value = resp.json().await.map_err(|e| {
+            AppError::Nvidia(format!("Resposta inválida do serviço de imagem: {}", e))
+        })?;
 
         let _ = std::fs::create_dir_all(output_dir);
         let mut saved_paths = Vec::new();
@@ -395,14 +435,27 @@ impl NvidiaAIProvider {
         if let Some(artifacts) = body_json.get("artifacts").and_then(|a| a.as_array()) {
             for (idx, artifact) in artifacts.iter().enumerate() {
                 if let Some(b64) = artifact.get("base64").and_then(|b| b.as_str()) {
-                    let image_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
-                        .map_err(|e| AppError::Image(format!("Falha ao decodificar imagem base64: {}", e)))?;
+                    let image_bytes =
+                        base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                            .map_err(|e| {
+                                AppError::Image(format!(
+                                    "Falha ao decodificar imagem base64: {}",
+                                    e
+                                ))
+                            })?;
 
-                    let filename = format!("nvidia_gen_{}_{}_{}.png", chrono::Utc::now().timestamp_millis(), seed, idx);
+                    let filename = format!(
+                        "nvidia_gen_{}_{}_{}.png",
+                        chrono::Utc::now().timestamp_millis(),
+                        seed,
+                        idx
+                    );
                     let target_path = output_dir.join(&filename);
 
                     if !target_path.starts_with(output_dir) {
-                        return Err(AppError::InvalidInput("Violação de caminho de segurança ao salvar imagem".into()));
+                        return Err(AppError::InvalidInput(
+                            "Violação de caminho de segurança ao salvar imagem".into(),
+                        ));
                     }
 
                     std::fs::write(&target_path, &image_bytes)?;
@@ -415,15 +468,32 @@ impl NvidiaAIProvider {
         if saved_paths.is_empty() {
             if let Some(data_arr) = body_json.get("data").and_then(|d| d.as_array()) {
                 for (idx, item) in data_arr.iter().enumerate() {
-                    if let Some(b64) = item.get("b64_json").or_else(|| item.get("base64")).and_then(|b| b.as_str()) {
-                        let image_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
-                            .map_err(|e| AppError::Image(format!("Falha ao decodificar imagem base64: {}", e)))?;
+                    if let Some(b64) = item
+                        .get("b64_json")
+                        .or_else(|| item.get("base64"))
+                        .and_then(|b| b.as_str())
+                    {
+                        let image_bytes =
+                            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                                .map_err(|e| {
+                                    AppError::Image(format!(
+                                        "Falha ao decodificar imagem base64: {}",
+                                        e
+                                    ))
+                                })?;
 
-                        let filename = format!("nvidia_gen_{}_{}_{}.png", chrono::Utc::now().timestamp_millis(), seed, idx);
+                        let filename = format!(
+                            "nvidia_gen_{}_{}_{}.png",
+                            chrono::Utc::now().timestamp_millis(),
+                            seed,
+                            idx
+                        );
                         let target_path = output_dir.join(&filename);
 
                         if !target_path.starts_with(output_dir) {
-                            return Err(AppError::InvalidInput("Violação de caminho de segurança ao salvar imagem".into()));
+                            return Err(AppError::InvalidInput(
+                                "Violação de caminho de segurança ao salvar imagem".into(),
+                            ));
                         }
 
                         std::fs::write(&target_path, &image_bytes)?;
@@ -436,14 +506,23 @@ impl NvidiaAIProvider {
         // Support single image field format: { "image": "..." }
         if saved_paths.is_empty() {
             if let Some(b64) = body_json.get("image").and_then(|i| i.as_str()) {
-                let image_bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
-                    .map_err(|e| AppError::Image(format!("Falha ao decodificar imagem base64: {}", e)))?;
+                let image_bytes =
+                    base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                        .map_err(|e| {
+                            AppError::Image(format!("Falha ao decodificar imagem base64: {}", e))
+                        })?;
 
-                let filename = format!("nvidia_gen_{}_{}_0.png", chrono::Utc::now().timestamp_millis(), seed);
+                let filename = format!(
+                    "nvidia_gen_{}_{}_0.png",
+                    chrono::Utc::now().timestamp_millis(),
+                    seed
+                );
                 let target_path = output_dir.join(&filename);
 
                 if !target_path.starts_with(output_dir) {
-                    return Err(AppError::InvalidInput("Violação de caminho de segurança ao salvar imagem".into()));
+                    return Err(AppError::InvalidInput(
+                        "Violação de caminho de segurança ao salvar imagem".into(),
+                    ));
                 }
 
                 std::fs::write(&target_path, &image_bytes)?;
@@ -452,7 +531,9 @@ impl NvidiaAIProvider {
         }
 
         if saved_paths.is_empty() {
-            return Err(AppError::Nvidia("Nenhuma imagem gerada foi retornada pela API da NVIDIA.".into()));
+            return Err(AppError::Nvidia(
+                "Nenhuma imagem gerada foi retornada pela API da NVIDIA.".into(),
+            ));
         }
 
         let duration_ms = start_time.elapsed().as_millis() as u64;
@@ -495,7 +576,11 @@ impl NvidiaAIProvider {
             user_prompt = user_prompt,
             project_type = project_type,
             style = style,
-            skills_summary = if skills_summary.is_empty() { "Nenhuma skill específica selecionada" } else { skills_summary },
+            skills_summary = if skills_summary.is_empty() {
+                "Nenhuma skill específica selecionada"
+            } else {
+                skills_summary
+            },
         )
     }
 
@@ -519,7 +604,9 @@ impl NvidiaAIProvider {
                 let client = reqwest::Client::builder()
                     .timeout(Duration::from_secs(45))
                     .build()
-                    .map_err(|e| AppError::Internal(format!("Erro ao criar cliente HTTP: {}", e)))?;
+                    .map_err(|e| {
+                        AppError::Internal(format!("Erro ao criar cliente HTTP: {}", e))
+                    })?;
 
                 let system_instructions = format!(
                     r#"Você é o Diretor Criativo e Engenheiro de Motion Design do ToolsOnDesk Creative Studio.
@@ -573,8 +660,12 @@ Responda de forma clara, profissional e motivadora em Português do Brasil."#,
                         Ok(r) => {
                             let status = r.status();
                             if status.is_success() {
-                                let body: serde_json::Value = r.json().await
-                                    .map_err(|e| AppError::Nvidia(format!("Resposta inválida do chat NVIDIA: {}", e)))?;
+                                let body: serde_json::Value = r.json().await.map_err(|e| {
+                                    AppError::Nvidia(format!(
+                                        "Resposta inválida do chat NVIDIA: {}",
+                                        e
+                                    ))
+                                })?;
 
                                 if let Some(content) = body
                                     .get("choices")
@@ -590,7 +681,12 @@ Responda de forma clara, profissional e motivadora em Português do Brasil."#,
                             } else if status.as_u16() == 410 || status.as_u16() == 404 {
                                 // Model reached end-of-life or is unavailable on endpoint, try next candidate
                                 let err_txt = r.text().await.unwrap_or_default();
-                                last_error = Some(format!("Modelo {} indisponível (HTTP {}): {}", model_id, status.as_u16(), sanitize_error_text(&err_txt)));
+                                last_error = Some(format!(
+                                    "Modelo {} indisponível (HTTP {}): {}",
+                                    model_id,
+                                    status.as_u16(),
+                                    sanitize_error_text(&err_txt)
+                                ));
                                 continue;
                             } else if status.as_u16() == 401 {
                                 return Err(AppError::Nvidia(
@@ -598,23 +694,40 @@ Responda de forma clara, profissional e motivadora em Português do Brasil."#,
                                 ));
                             } else {
                                 let err_txt = r.text().await.unwrap_or_default();
-                                last_error = Some(format!("Falha no planejamento com modelo {} (HTTP {}): {}", model_id, status.as_u16(), sanitize_error_text(&err_txt)));
+                                last_error = Some(format!(
+                                    "Falha no planejamento com modelo {} (HTTP {}): {}",
+                                    model_id,
+                                    status.as_u16(),
+                                    sanitize_error_text(&err_txt)
+                                ));
                             }
                         }
                         Err(e) => {
-                            last_error = Some(format!("Erro de conexão com NVIDIA API ({}): {}", model_id, sanitize_error_text(&e.to_string())));
+                            last_error = Some(format!(
+                                "Erro de conexão com NVIDIA API ({}): {}",
+                                model_id,
+                                sanitize_error_text(&e.to_string())
+                            ));
                         }
                     }
                 }
 
                 if let Some(err) = last_error {
-                    eprintln!("[ToolsOnDesk Warning] NVIDIA NIM não respondeu com sucesso: {}. Utilizando gerador nativo.", err);
+                    eprintln!(
+                        "[ToolsOnDesk Warning] NVIDIA NIM não respondeu com sucesso: {}. Utilizando gerador nativo.",
+                        err
+                    );
                 }
             }
         }
 
         // Native offline-first fallback
-        Ok(Self::generate_local_plan(user_prompt, project_type, style, &skills_summary))
+        Ok(Self::generate_local_plan(
+            user_prompt,
+            project_type,
+            style,
+            &skills_summary,
+        ))
     }
 
     pub async fn generate_video(
@@ -625,7 +738,9 @@ Responda de forma clara, profissional e motivadora em Português do Brasil."#,
         let key = SecureVault::get_secret(app_data_dir, NVIDIA_KEY_SECRET_NAME)?
             .ok_or_else(|| AppError::Nvidia("Chave NVIDIA não configurada.".into()))?;
 
-        let model_id = options.model_id.unwrap_or_else(|| "stabilityai/stable-video-diffusion".into());
+        let model_id = options
+            .model_id
+            .unwrap_or_else(|| "stabilityai/stable-video-diffusion".into());
 
         // Real check: If calling external video generative model
         let client = reqwest::Client::builder()
@@ -654,11 +769,15 @@ Responda de forma clara, profissional e motivadora em Português do Brasil."#,
                 if status.is_success() {
                     // Generative video returned
                     let body: serde_json::Value = r.json().await.unwrap_or_default();
-                    let filename = format!("nvidia_video_{}.mp4", chrono::Utc::now().timestamp_millis());
+                    let filename =
+                        format!("nvidia_video_{}.mp4", chrono::Utc::now().timestamp_millis());
                     let out_path = output_dir.join(&filename);
                     if let Some(b64) = body.get("video_base64").and_then(|v| v.as_str()) {
-                        let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
-                            .map_err(|e| AppError::Creative(format!("Falha ao decodificar vídeo: {}", e)))?;
+                        let bytes =
+                            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64)
+                                .map_err(|e| {
+                                    AppError::Creative(format!("Falha ao decodificar vídeo: {}", e))
+                                })?;
                         std::fs::write(&out_path, bytes)?;
                         return Ok(NvidiaVideoGenResult {
                             video_path: out_path.to_string_lossy().to_string(),
@@ -667,7 +786,7 @@ Responda de forma clara, profissional e motivadora em Português do Brasil."#,
                         });
                     }
                 }
-                
+
                 // If cloud video model is not authorized or quota exceeded:
                 Err(AppError::Nvidia(format!(
                     "O modelo generativo de vídeo na nuvem '{}' não está liberado para sua chave NVIDIA ou requer créditos dedicados de inferência NVCF. Utilize o Modo Vídeo Composto (offline com FFmpeg) para renderizar vídeos completos com transições, música e legendas diretamente no seu computador.",
