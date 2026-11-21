@@ -1,9 +1,54 @@
 use crate::domain::{DependencyInfo, FirstRunStatus, SystemDiagnostics};
 use crate::engines::DependencyManager;
+use crate::engines::motion_readiness::{self, MotionReadiness, RenderProbe};
 use crate::storage::Db;
+use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, State};
+
+/// Cancellation flags of installs in progress, keyed by dependency id, so the UI can cancel them.
+static INSTALL_CANCELS: Mutex<Option<HashMap<String, Arc<AtomicBool>>>> = Mutex::new(None);
+
+fn register_cancel(name: &str) -> Arc<AtomicBool> {
+    let token = Arc::new(AtomicBool::new(false));
+    INSTALL_CANCELS
+        .lock()
+        .get_or_insert_with(HashMap::new)
+        .insert(name.to_string(), token.clone());
+    token
+}
+
+fn unregister_cancel(name: &str) {
+    if let Some(map) = INSTALL_CANCELS.lock().as_mut() {
+        map.remove(name);
+    }
+}
+
+/// Asks a running install to stop safely (partial downloads are removed, existing installs kept).
+#[tauri::command]
+pub fn cancel_dependency_install(name: String) -> Result<bool, String> {
+    let guard = INSTALL_CANCELS.lock();
+    match guard.as_ref().and_then(|map| map.get(&name)) {
+        Some(token) => {
+            token.store(true, Ordering::SeqCst);
+            Ok(true)
+        }
+        None => Ok(false),
+    }
+}
+
+#[tauri::command]
+pub async fn get_motion_readiness() -> Result<MotionReadiness, String> {
+    Ok(motion_readiness::check_motion_readiness().await)
+}
+
+/// Real render-capability probe (launches Chromium, encodes a tiny H.264 video).
+#[tauri::command]
+pub async fn probe_motion_render() -> Result<RenderProbe, String> {
+    Ok(motion_readiness::probe_render_capability().await)
+}
 
 #[tauri::command]
 pub async fn get_system_diagnostics(db: State<'_, Db>) -> Result<SystemDiagnostics, String> {
@@ -21,8 +66,8 @@ pub async fn install_dependency(
     app: AppHandle,
     db: State<'_, Db>,
 ) -> Result<(), String> {
-    let cancel = Arc::new(AtomicBool::new(false));
-    match name.as_str() {
+    let cancel = register_cancel(&name);
+    let result = match name.as_str() {
         "ffmpeg" | "ffprobe" => DependencyManager::install_ffmpeg(Some(&app), cancel, Some(&db))
             .await
             .map_err(|e| e.to_string()),
@@ -36,7 +81,9 @@ pub async fn install_dependency(
             "Dependência desconhecida para instalação: {}",
             name
         )),
-    }
+    };
+    unregister_cancel(&name);
+    result
 }
 
 #[tauri::command]

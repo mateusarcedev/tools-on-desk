@@ -9,16 +9,17 @@
 //! Trust anchor: the pinned hashes below were copied from `https://nodejs.org/dist/v24.22.3/SHASUMS256.txt`.
 //! The archive is only ever fetched from `nodejs.org` over HTTPS and is rejected on any mismatch.
 
+use crate::engines::managed_archive;
 use crate::error::{AppError, AppResult};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs;
-use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 use tauri::AppHandle;
 use uuid::Uuid;
 
@@ -29,7 +30,6 @@ const NODE_DIST_BASE: &str = "https://nodejs.org/dist";
 const MAX_ARCHIVE_BYTES: u64 = 200 * 1024 * 1024;
 /// Zip-bomb guards for the extracted tree (a real Node release is ~200 MB, ~10k entries).
 const MAX_EXTRACTED_BYTES: u64 = 900 * 1024 * 1024;
-const MAX_ENTRIES: usize = 60_000;
 const MARKER_FILE: &str = ".toolsondesk-node.json";
 const STAGING_PREFIX: &str = "node-staging-";
 
@@ -183,167 +183,33 @@ fn verify_archive_sha256(archive: &Path, expected: &str) -> AppResult<()> {
     }
 }
 
-/// Removes the leading release folder (`node-v24.22.3-linux-x64/`) and rejects anything that could
-/// escape the extraction root. Returns `None` for the root entry itself.
-fn safe_relative(path: &Path) -> AppResult<Option<PathBuf>> {
-    let mut components = path.components();
-    match components.next() {
-        Some(Component::Normal(_)) => {}
-        None => return Ok(None),
-        _ => return Err(unsafe_archive()),
-    }
-    let mut relative = PathBuf::new();
-    for component in components {
-        match component {
-            Component::Normal(part) => relative.push(part),
-            Component::CurDir => {}
-            _ => return Err(unsafe_archive()),
-        }
-    }
-    Ok((!relative.as_os_str().is_empty()).then_some(relative))
-}
-
-fn unsafe_archive() -> AppError {
-    AppError::Dependency("O arquivo do Node.js contém caminhos inseguros e foi rejeitado.".into())
-}
-
-/// A symlink is accepted only when its relative target stays inside the extraction root.
-fn symlink_stays_inside(link_relative: &Path, target: &Path) -> bool {
-    if target.is_absolute() {
-        return false;
-    }
-    let mut depth: i64 = link_relative.components().count() as i64 - 1;
-    for component in target.components() {
-        match component {
-            Component::Normal(_) => depth += 1,
-            Component::ParentDir => {
-                depth -= 1;
-                if depth < 0 {
-                    return false;
-                }
-            }
-            Component::CurDir => {}
-            _ => return false,
-        }
-    }
-    true
-}
-
 pub fn extract_tar_gz_safe(archive: &Path, dest: &Path) -> AppResult<()> {
-    let file = fs::File::open(archive)?;
-    let decoder = flate2::read::GzDecoder::new(file);
-    let mut tar = tar::Archive::new(decoder);
-    let mut entries = 0usize;
-    let mut total: u64 = 0;
-    let corrupt = |error: std::io::Error| {
-        AppError::Dependency(format!(
-            "O arquivo do Node.js está corrompido e não pôde ser extraído: {error}"
-        ))
-    };
-    for entry in tar.entries().map_err(corrupt)? {
-        let mut entry = entry.map_err(corrupt)?;
-        entries += 1;
-        if entries > MAX_ENTRIES {
-            return Err(unsafe_archive());
-        }
-        let raw = entry.path().map_err(corrupt)?.into_owned();
-        let Some(relative) = safe_relative(&raw)? else {
-            continue;
-        };
-        let target = dest.join(&relative);
-        let kind = entry.header().entry_type();
-        if kind.is_dir() {
-            fs::create_dir_all(&target)?;
-        } else if kind.is_file() {
-            total += entry.header().size().map_err(corrupt)?;
-            if total > MAX_EXTRACTED_BYTES {
-                return Err(unsafe_archive());
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            entry.unpack(&target).map_err(corrupt)?;
-        } else if kind.is_symlink() {
-            let link = entry
-                .link_name()
-                .map_err(corrupt)?
-                .ok_or_else(unsafe_archive)?
-                .into_owned();
-            if !symlink_stays_inside(&relative, &link) {
-                return Err(unsafe_archive());
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            entry.unpack(&target).map_err(corrupt)?;
-        } else {
-            // Hard links, devices, FIFOs and the like never belong in a Node.js release.
-            return Err(unsafe_archive());
-        }
-    }
-    Ok(())
+    managed_archive::extract_archive(
+        archive,
+        managed_archive::ArchiveFormat::TarGz,
+        dest,
+        1,
+        None,
+        MAX_EXTRACTED_BYTES,
+    )
+    .map(|_| ())
 }
 
 pub fn extract_zip_safe(archive: &Path, dest: &Path) -> AppResult<()> {
-    let file = fs::File::open(archive)?;
-    let mut zip = zip::ZipArchive::new(file).map_err(|error| {
-        AppError::Dependency(format!(
-            "O arquivo do Node.js está corrompido e não pôde ser aberto: {error}"
-        ))
-    })?;
-    if zip.len() > MAX_ENTRIES {
-        return Err(unsafe_archive());
-    }
-    let mut total: u64 = 0;
-    for index in 0..zip.len() {
-        let mut entry = zip.by_index(index).map_err(|error| {
-            AppError::Dependency(format!("Entrada inválida no arquivo do Node.js: {error}"))
-        })?;
-        let enclosed = entry.enclosed_name().ok_or_else(unsafe_archive)?;
-        let Some(relative) = safe_relative(&enclosed)? else {
-            continue;
-        };
-        let target = dest.join(&relative);
-        if entry.is_dir() {
-            fs::create_dir_all(&target)?;
-            continue;
-        }
-        total += entry.size();
-        if total > MAX_EXTRACTED_BYTES {
-            return Err(unsafe_archive());
-        }
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let mut output = fs::File::create(&target)?;
-        std::io::copy(&mut entry, &mut output).map_err(|error| {
-            AppError::Dependency(format!("Falha ao extrair o Node.js: {error}"))
-        })?;
-        output.flush()?;
-    }
-    Ok(())
+    managed_archive::extract_archive(
+        archive,
+        managed_archive::ArchiveFormat::Zip,
+        dest,
+        1,
+        None,
+        MAX_EXTRACTED_BYTES,
+    )
+    .map(|_| ())
 }
 
 /// Removes staging directories left by an interrupted install (older than `min_age`).
 pub fn cleanup_stale_staging(root: &Path, min_age: Duration) {
-    let Ok(entries) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !(name.starts_with(STAGING_PREFIX) || name.starts_with("node-download-")) {
-            continue;
-        }
-        let old_enough = entry
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| SystemTime::now().duration_since(modified).ok())
-            .is_some_and(|age| age >= min_age);
-        if old_enough {
-            let _ = fs::remove_dir_all(entry.path());
-        }
-    }
+    managed_archive::cleanup_stale(root, &[STAGING_PREFIX, "node-download-"], min_age);
 }
 
 /// Verifies, extracts, validates and activates a downloaded Node.js archive.
@@ -475,6 +341,11 @@ pub async fn ensure_managed_node(
             root.display()
         ))
     })?;
+    // One install at a time (this process or another instance of the app).
+    let _lock = managed_archive::InstallLock::acquire(&root, "node")?;
+    if let Some(binary) = managed_node_binary_in(&final_dir, target) {
+        return Ok(binary);
+    }
     cleanup_stale_staging(&root, Duration::from_secs(3600));
 
     let download_dir = root.join(format!("node-download-{}", Uuid::new_v4()));
@@ -508,6 +379,8 @@ pub fn node_dir_of(binary: &Path) -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engines::managed_archive::symlink_stays_inside;
+    use std::io::Write;
 
     fn temp_root(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

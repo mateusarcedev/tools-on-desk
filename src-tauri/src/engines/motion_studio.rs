@@ -1115,6 +1115,7 @@ impl MotionStudioManager {
             .stderr(std::process::Stdio::piped());
         if let Some(browser_dir) = browser_dir {
             command.env("PLAYWRIGHT_BROWSERS_PATH", browser_dir);
+            command.env("MOTION_DISABLE_SYSTEM_BROWSERS", "1");
         }
         // Child tools of MOTION may spawn `node`/`ffmpeg` by name: expose the app-managed ones first,
         // even when the machine has no Node.js (or no PATH at all).

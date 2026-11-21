@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 pub struct DependencyManager;
 
-const MOTION_STUDIO_VERSION: &str = "1.1.1";
+pub const MOTION_STUDIO_VERSION: &str = "1.1.1";
 const MOTION_STUDIO_PACKAGES: &[&str] = &[
     "@technomanceer/motion-core",
     "@technomanceer/motion-cli",
@@ -87,7 +87,7 @@ impl DependencyManager {
         ]
     }
 
-    fn motion_installed_versions(runtime_dir: &Path) -> Option<Vec<String>> {
+    pub(crate) fn motion_installed_versions(runtime_dir: &Path) -> Option<Vec<String>> {
         MOTION_STUDIO_PACKAGES
             .iter()
             .map(|package| {
@@ -102,16 +102,14 @@ impl DependencyManager {
             .collect()
     }
 
+    /// True when the pinned Chromium revision is completely installed.
     fn motion_browser_ready(browser_dir: &Path) -> bool {
-        fs::read_dir(browser_dir)
+        crate::engines::chromium_manager::current_platform()
             .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .any(|entry| {
-                entry.file_name().to_string_lossy().starts_with("chromium-")
-                    && entry.path().is_dir()
+            .and_then(|platform| {
+                crate::engines::chromium_manager::installed_executable(browser_dir, platform)
             })
+            .is_some()
     }
 
     /// Reports whether the app-managed runtime has all exact packages, Skill, and browser files.
@@ -314,6 +312,7 @@ impl DependencyManager {
             .stderr(Stdio::piped());
         if let Some(browser_dir) = browser_dir {
             command.env("PLAYWRIGHT_BROWSERS_PATH", browser_dir);
+            command.env("MOTION_DISABLE_SYSTEM_BROWSERS", "1");
         }
         command.env("npm_config_global", "false");
         command.env("npm_config_update_notifier", "false");
@@ -514,10 +513,15 @@ impl DependencyManager {
                 ))
             })?;
         }
+        let _lock =
+            crate::engines::managed_archive::InstallLock::acquire(&runtime_root, "motion-runtime")?;
+        crate::engines::managed_archive::cleanup_stale(
+            &runtime_root,
+            &["runtime-staging-"],
+            Duration::from_secs(3600),
+        );
         let runtime_stage = runtime_root.join(format!("runtime-staging-{}", Uuid::new_v4()));
-        let browser_stage = browser_root.join(format!("browser-staging-{}", Uuid::new_v4()));
         fs::create_dir(&runtime_stage)?;
-        fs::create_dir(&browser_stage)?;
 
         let install_result: AppResult<()> = async {
             Self::emit_motion_progress(app, "validating", 2.0, "Preparando o Motion Studio...");
@@ -551,22 +555,30 @@ impl DependencyManager {
                 return Err(AppError::Dependency(format!("Versões npm divergentes; esperado MOTION {MOTION_STUDIO_VERSION}: {expected_versions:?}")));
             }
 
-            let playwright_cli = runtime_stage.join("node_modules/playwright-core/cli.js");
-            if !playwright_cli.is_file() {
-                return Err(AppError::Dependency("O pacote MOTION não forneceu o Playwright CLI esperado.".into()));
-            }
-            Self::run_motion_command(
+            // The Chromium pin must match what the installed playwright-core expects.
+            crate::engines::chromium_manager::verify_playwright_pin(&runtime_stage)?;
+            let browser_dir = crate::platform::PathManager::motion_browser_dir();
+            Self::emit_motion_progress(app, "downloading", 18.0, "Baixando o navegador de renderização (Chromium) com verificação de integridade...");
+            crate::engines::chromium_manager::ensure_managed_chromium(
                 app,
-                &cancel,
-                &node_binary,
-                &[playwright_cli.as_os_str().to_owned(), OsString::from("install"), OsString::from("chromium")],
-                &runtime_stage,
-                Some(&browser_stage),
-                "downloading",
-                55.0,
-                "Instalando o Chromium correspondente à versão de Playwright do runtime local...",
+                cancel.clone(),
+                (18.0, 70.0),
+                "motion-studio",
             )
             .await?;
+
+            // FFmpeg/ffprobe: keep a working system install untouched, otherwise prepare the
+            // pinned, hash-verified ones in the app's own directory.
+            if crate::engines::ffmpeg_manager::usable_pair().await.is_none() {
+                Self::emit_motion_progress(app, "downloading", 70.0, "Baixando FFmpeg e ffprobe com verificação de integridade...");
+                crate::engines::ffmpeg_manager::ensure_managed_ffmpeg(
+                    app,
+                    cancel.clone(),
+                    (70.0, 88.0),
+                    "motion-studio",
+                )
+                .await?;
+            }
 
             let installer = runtime_stage.join("node_modules/@technomanceer/motion-studio/bin/motion-studio.mjs");
             let init_args = Self::motion_studio_init_args();
@@ -578,9 +590,9 @@ impl DependencyManager {
                 &node_binary,
                 &installer_args,
                 &runtime_stage,
-                Some(&browser_stage),
+                Some(&browser_dir),
                 "installing",
-                78.0,
+                90.0,
                 "Instalando somente o perfil oficial interactive, incluindo explainer-motion, no workspace isolado...",
             )
             .await?;
@@ -592,9 +604,9 @@ impl DependencyManager {
                 &node_binary,
                 &[cli.as_os_str().to_owned(), OsString::from("--version")],
                 &runtime_stage,
-                Some(&browser_stage),
+                Some(&browser_dir),
                 "validating",
-                90.0,
+                94.0,
                 "Validando a versão instalada do MOTION CLI...",
             )
             .await?;
@@ -604,30 +616,15 @@ impl DependencyManager {
 
             let skill = runtime_stage.join(".agents/skills/explainer-motion/SKILL.md");
             let manifest_path = runtime_stage.join(".motion/install.json");
-            if !skill.is_file() || !manifest_path.is_file() || !Self::motion_browser_ready(&browser_stage) {
+            if !skill.is_file() || !manifest_path.is_file() || !Self::motion_browser_ready(&browser_dir) {
                 return Err(AppError::Dependency("A validação do MOTION falhou: Skill explainer-motion, manifesto ou Chromium ausente.".into()));
             }
-            Self::emit_motion_progress(app, "validating", 95.0, "Pacotes, Skill e Chromium validados; ativando os diretórios locais...");
+            Self::emit_motion_progress(app, "validating", 96.0, "Pacotes, Skill e Chromium validados; ativando os diretórios locais...");
 
             let runtime_dir = crate::platform::PathManager::motion_runtime_dir();
-            let browser_dir = crate::platform::PathManager::motion_browser_dir();
             let runtime_backup = Self::swap_managed_directory(&runtime_stage, &runtime_dir, &runtime_root)?;
-            match Self::swap_managed_directory(&browser_stage, &browser_dir, &browser_root) {
-                Ok(browser_backup) => {
-                    if let Some(backup) = runtime_backup {
-                        let _ = fs::remove_dir_all(backup);
-                    }
-                    if let Some(backup) = browser_backup {
-                        let _ = fs::remove_dir_all(backup);
-                    }
-                }
-                Err(error) => {
-                    let rollback = Self::rollback_managed_swap(&runtime_dir, runtime_backup.as_deref());
-                    if let Err(rollback_error) = rollback {
-                        return Err(AppError::Dependency(format!("{error}; também falhou a restauração do runtime anterior: {rollback_error}")));
-                    }
-                    return Err(error);
-                }
+            if let Some(backup) = runtime_backup {
+                let _ = fs::remove_dir_all(backup);
             }
 
             if !Self::is_motion_studio_installed() {
@@ -639,7 +636,6 @@ impl DependencyManager {
 
         if install_result.is_err() {
             let _ = fs::remove_dir_all(&runtime_stage);
-            let _ = fs::remove_dir_all(&browser_stage);
         }
         install_result
     }
@@ -1069,8 +1065,19 @@ impl DependencyManager {
             ));
         }
 
+        // Redirects (GitHub release assets, CDNs) are followed only over HTTPS, at most 5 hops.
+        let redirect_policy = reqwest::redirect::Policy::custom(|attempt| {
+            let secure =
+                attempt.url().scheme() == "https" || attempt.url().host_str() == Some("127.0.0.1");
+            if attempt.previous().len() >= 5 || !secure {
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        });
         let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(180))
+            .timeout(Duration::from_secs(1800))
+            .redirect(redirect_policy)
             .build()
             .map_err(|e| {
                 AppError::Dependency(format!("Erro ao inicializar cliente HTTP: {}", e))
@@ -1176,266 +1183,84 @@ impl DependencyManager {
         Ok(final_sha256)
     }
 
-    /// Safely extracts FFmpeg and ffprobe executables from an archive with Zip-Slip protection.
-    pub fn extract_ffmpeg_safe(
-        zip_path: &Path,
-        target_dir: &Path,
-    ) -> AppResult<(PathBuf, PathBuf)> {
-        let file = File::open(zip_path)?;
-        let mut archive = zip::ZipArchive::new(file).map_err(|e| {
-            AppError::Dependency(format!("Arquivo ZIP corrompido ou inválido: {}", e))
-        })?;
-
-        let mut ffmpeg_dest = None;
-        let mut ffprobe_dest = None;
-
-        for i in 0..archive.len() {
-            let mut entry = archive
-                .by_index(i)
-                .map_err(|e| AppError::Dependency(format!("Falha ao ler entrada ZIP: {}", e)))?;
-
-            // CRITICAL SECURITY: Check for Zip-Slip path traversal vulnerability
-            let enclosed = match entry.enclosed_name() {
-                Some(p) => p.to_owned(),
-                None => {
-                    return Err(AppError::Dependency(
-                        "Tentativa de travessia de caminho (Zip Slip) detectada no arquivo compactado. Extração abortada por segurança.".into(),
-                    ));
-                }
-            };
-
-            if entry.is_file() {
-                if let Some(file_name) = enclosed.file_name() {
-                    let name_lower = file_name.to_string_lossy().to_lowercase();
-                    if name_lower == "ffmpeg.exe" || name_lower == "ffmpeg" {
-                        let out_path = target_dir.join(if cfg!(windows) {
-                            "ffmpeg.exe"
-                        } else {
-                            "ffmpeg"
-                        });
-                        let mut out_file = File::create(&out_path)?;
-                        std::io::copy(&mut entry, &mut out_file)?;
-                        ffmpeg_dest = Some(out_path);
-                    } else if name_lower == "ffprobe.exe" || name_lower == "ffprobe" {
-                        let out_path = target_dir.join(if cfg!(windows) {
-                            "ffprobe.exe"
-                        } else {
-                            "ffprobe"
-                        });
-                        let mut out_file = File::create(&out_path)?;
-                        std::io::copy(&mut entry, &mut out_file)?;
-                        ffprobe_dest = Some(out_path);
-                    }
-                }
-            }
-        }
-
-        match (ffmpeg_dest, ffprobe_dest) {
-            (Some(f), Some(p)) => Ok((f, p)),
-            _ => Err(AppError::Dependency(
-                "O pacote compactado não continha os executáveis esperados (ffmpeg e ffprobe)."
-                    .into(),
-            )),
-        }
-    }
-
-    /// Installs FFmpeg and ffprobe in the managed directory.
+    /// Installs the pinned, hash-verified FFmpeg + ffprobe for this OS/architecture into the
+    /// managed directory (never replaces tools installed elsewhere on the system).
     pub async fn install_ffmpeg(
         app_handle: Option<&AppHandle>,
         cancel_token: Arc<AtomicBool>,
         db: Option<&Db>,
     ) -> AppResult<()> {
-        let managed_dir = Self::get_managed_binaries_dir();
-        let temp_dir = env::temp_dir().join(format!("arce_ffmpeg_install_{}", Uuid::new_v4()));
-        fs::create_dir_all(&temp_dir)?;
-
-        let zip_file = temp_dir.join("ffmpeg.zip");
-
-        // Official Gyan.dev release essentials build for Windows x64 (recommended by FFmpeg.org)
-        let download_url = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-        // Pinned hash fallback / integrity check: if unavailable Gyan provides .zip.sha256
-        let max_size = 120 * 1024 * 1024; // 120 MB max
-
-        if let Some(app) = app_handle {
-            let _ = app.emit(
-                "dependency-install-progress",
-                DependencyInstallProgress {
-                    dependency_id: "ffmpeg".to_string(),
-                    phase: "downloading".to_string(),
-                    bytes_downloaded: 0,
-                    total_bytes: Some(35 * 1024 * 1024),
-                    percentage: 0.0,
-                    message: "Iniciando download do FFmpeg e ffprobe de distribuidor oficial..."
-                        .to_string(),
-                },
-            );
-        }
-
-        let dl_result = Self::download_file_with_progress(
-            download_url,
-            &zip_file,
-            None,
-            max_size,
+        Self::emit_dependency_progress(
             app_handle,
             "ffmpeg",
-            cancel_token.clone(),
+            "downloading",
+            0.0,
+            "Preparando o download do FFmpeg e do ffprobe...",
+        );
+        let result = crate::engines::ffmpeg_manager::ensure_managed_ffmpeg(
+            app_handle,
+            cancel_token,
+            (0.0, 90.0),
+            "ffmpeg",
         )
         .await;
-
-        if let Err(e) = dl_result {
-            let _ = fs::remove_dir_all(&temp_dir);
-            if let Some(database) = db {
-                let _ = database.insert_error_log(&crate::domain::ErrorLogEntry {
-                    id: Uuid::new_v4().to_string(),
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                    severity: "ERROR".to_string(),
-                    source: "dependency_manager".to_string(),
-                    module: "audio_video".to_string(),
-                    operation: "install_ffmpeg".to_string(),
-                    task_id: None,
-                    error_code: "DEPENDENCY_DOWNLOAD_FAILED".to_string(),
-                    user_message: "Não foi possível baixar os componentes do FFmpeg. Verifique sua conexão com a internet.".to_string(),
-                    technical_details: Some(e.to_string()),
-                    sanitized_stack: None,
-                    status: "UNRESOLVED".to_string(),
-                    app_version: "0.1.0".to_string(),
-                    resolved_at: None,
-                });
+        match result {
+            Ok(_) => {
+                Self::emit_dependency_progress(
+                    app_handle,
+                    "ffmpeg",
+                    "completed",
+                    100.0,
+                    "FFmpeg e ffprobe instalados e validados com sucesso!",
+                );
+                Ok(())
             }
-            return Err(e);
-        }
-
-        // Extraction Phase
-        if let Some(app) = app_handle {
-            let _ = app.emit(
-                "dependency-install-progress",
-                DependencyInstallProgress {
-                    dependency_id: "ffmpeg".to_string(),
-                    phase: "extracting".to_string(),
-                    bytes_downloaded: 0,
-                    total_bytes: None,
-                    percentage: 85.0,
-                    message: "Extraindo e verificando integridade dos executáveis...".to_string(),
-                },
-            );
-        }
-
-        let staging_dir = temp_dir.join("staging");
-        fs::create_dir_all(&staging_dir)?;
-
-        let (staged_ffmpeg, staged_ffprobe) =
-            match Self::extract_ffmpeg_safe(&zip_file, &staging_dir) {
-                Ok(res) => res,
-                Err(e) => {
-                    let _ = fs::remove_dir_all(&temp_dir);
+            Err(error) => {
+                if !matches!(error, AppError::Canceled) {
                     if let Some(database) = db {
                         let _ = database.insert_error_log(&crate::domain::ErrorLogEntry {
                             id: Uuid::new_v4().to_string(),
                             created_at: chrono::Utc::now().to_rfc3339(),
-                            severity: "CRITICAL".to_string(),
+                            severity: "ERROR".to_string(),
                             source: "dependency_manager".to_string(),
                             module: "audio_video".to_string(),
-                            operation: "extract_ffmpeg".to_string(),
+                            operation: "install_ffmpeg".to_string(),
                             task_id: None,
                             error_code: "DEPENDENCY_INSTALL_FAILED".to_string(),
-                            user_message: "Falha na extração segura do pacote FFmpeg.".to_string(),
-                            technical_details: Some(e.to_string()),
+                            user_message: "Não foi possível preparar o FFmpeg. Verifique a conexão e o espaço em disco e tente novamente.".to_string(),
+                            technical_details: Some(error.to_string()),
                             sanitized_stack: None,
                             status: "UNRESOLVED".to_string(),
                             app_version: "0.1.0".to_string(),
                             resolved_at: None,
                         });
                     }
-                    return Err(e);
                 }
-            };
-
-        // Validation Phase: test executions
-        if let Some(app) = app_handle {
-            let _ = app.emit(
-                "dependency-install-progress",
-                DependencyInstallProgress {
-                    dependency_id: "ffmpeg".to_string(),
-                    phase: "validating".to_string(),
-                    bytes_downloaded: 0,
-                    total_bytes: None,
-                    percentage: 92.0,
-                    message: "Executando teste funcional dos binários...".to_string(),
-                },
-            );
-        }
-
-        let mut test_cmd1 = Command::new(&staged_ffmpeg);
-        test_cmd1.arg("-version");
-        #[cfg(windows)]
-        {
-            test_cmd1.creation_flags(0x08000000);
-        }
-        let v1 = tokio::time::timeout(Duration::from_secs(4), test_cmd1.output()).await;
-
-        let mut test_cmd2 = Command::new(&staged_ffprobe);
-        test_cmd2.arg("-version");
-        #[cfg(windows)]
-        {
-            test_cmd2.creation_flags(0x08000000);
-        }
-        let v2 = tokio::time::timeout(Duration::from_secs(4), test_cmd2.output()).await;
-
-        let valid = match (v1, v2) {
-            (Ok(Ok(o1)), Ok(Ok(o2))) => o1.status.success() && o2.status.success(),
-            _ => false,
-        };
-
-        if !valid {
-            let _ = fs::remove_dir_all(&temp_dir);
-            if let Some(database) = db {
-                let _ = database.insert_error_log(&crate::domain::ErrorLogEntry {
-                    id: Uuid::new_v4().to_string(),
-                    created_at: chrono::Utc::now().to_rfc3339(),
-                    severity: "ERROR".to_string(),
-                    source: "dependency_manager".to_string(),
-                    module: "audio_video".to_string(),
-                    operation: "validate_ffmpeg".to_string(),
-                    task_id: None,
-                    error_code: "DEPENDENCY_VALIDATION_FAILED".to_string(),
-                    user_message:
-                        "Os binários do FFmpeg baixados falharam no teste de execução do Windows."
-                            .to_string(),
-                    technical_details: Some("Command -version failed or timed out".to_string()),
-                    sanitized_stack: None,
-                    status: "UNRESOLVED".to_string(),
-                    app_version: "0.1.0".to_string(),
-                    resolved_at: None,
-                });
+                Err(error)
             }
-            return Err(AppError::Dependency(
-                "Os executáveis extraídos não responderam com sucesso ao teste funcional.".into(),
-            ));
         }
+    }
 
-        // Atomic move into managed directory
-        let final_ffmpeg = managed_dir.join(staged_ffmpeg.file_name().unwrap());
-        let final_ffprobe = managed_dir.join(staged_ffprobe.file_name().unwrap());
-
-        let _ = fs::copy(&staged_ffmpeg, &final_ffmpeg);
-        let _ = fs::copy(&staged_ffprobe, &final_ffprobe);
-        let _ = fs::remove_dir_all(&temp_dir);
-
-        if let Some(app) = app_handle {
+    fn emit_dependency_progress(
+        app: Option<&AppHandle>,
+        dependency_id: &str,
+        phase: &str,
+        percentage: f64,
+        message: &str,
+    ) {
+        if let Some(app) = app {
             let _ = app.emit(
                 "dependency-install-progress",
                 DependencyInstallProgress {
-                    dependency_id: "ffmpeg".to_string(),
-                    phase: "completed".to_string(),
+                    dependency_id: dependency_id.into(),
+                    phase: phase.into(),
                     bytes_downloaded: 0,
                     total_bytes: None,
-                    percentage: 100.0,
-                    message: "FFmpeg e ffprobe instalados e validados com sucesso!".to_string(),
+                    percentage,
+                    message: message.into(),
                 },
             );
         }
-
-        Ok(())
     }
 
     /// Installs or updates yt-dlp in the managed directory with atomic swap and rollback.

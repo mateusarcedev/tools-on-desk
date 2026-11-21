@@ -773,11 +773,18 @@ mod tests {
         std::fs::create_dir_all(&extract_target).unwrap();
 
         // Must reject extraction due to path traversal
-        let result =
-            crate::engines::DependencyManager::extract_ffmpeg_safe(&zip_file_path, &extract_target);
+        let result = crate::engines::managed_archive::extract_archive(
+            &zip_file_path,
+            crate::engines::managed_archive::ArchiveFormat::Zip,
+            &extract_target,
+            0,
+            None,
+            1 << 20,
+        );
         assert!(result.is_err());
         let err_str = result.err().unwrap().to_string();
-        assert!(err_str.contains("Zip Slip") || err_str.contains("travessia"));
+        assert!(err_str.contains("inseguros"), "{err_str}");
+        assert!(!temp_dir.join("evil_slip.exe").exists());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
@@ -819,11 +826,32 @@ mod tests {
         let extract_target = temp_dir.join("extract_out");
         std::fs::create_dir_all(&extract_target).unwrap();
 
-        let (f1, f2) =
-            crate::engines::DependencyManager::extract_ffmpeg_safe(&zip_file_path, &extract_target)
-                .unwrap();
-        assert!(f1.is_file());
-        assert!(f2.is_file());
+        let keep = |relative: &std::path::Path| -> Option<std::path::PathBuf> {
+            relative
+                .file_name()
+                .map(std::path::PathBuf::from)
+                .filter(|name| name.to_string_lossy().starts_with("ff"))
+        };
+        let count = crate::engines::managed_archive::extract_archive(
+            &zip_file_path,
+            crate::engines::managed_archive::ArchiveFormat::Zip,
+            &extract_target,
+            1,
+            Some(&keep),
+            1 << 20,
+        )
+        .unwrap();
+        assert_eq!(count, 2);
+        assert!(
+            extract_target
+                .join(std::path::Path::new(ffmpeg_name).file_name().unwrap())
+                .is_file()
+        );
+        assert!(
+            extract_target
+                .join(std::path::Path::new(ffprobe_name).file_name().unwrap())
+                .is_file()
+        );
 
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
