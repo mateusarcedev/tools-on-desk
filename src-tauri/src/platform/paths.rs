@@ -184,6 +184,16 @@ impl PathManager {
         Self::app_root_dir().join("motion")
     }
 
+    /// App-owned Node.js runtime used to run the MOTION packages (never the system Node).
+    pub fn motion_node_dir() -> PathBuf {
+        Self::motion_runtime_root_dir().join("node")
+    }
+
+    /// npm cache used by the managed installs, kept out of the user's home directory.
+    pub fn motion_npm_cache_dir() -> PathBuf {
+        Self::cache_dir().join("npm")
+    }
+
     /// Cache root for Playwright browsers managed by MOTION.
     pub fn motion_browser_dir() -> PathBuf {
         Self::motion_browser_root_dir().join("playwright-browsers")

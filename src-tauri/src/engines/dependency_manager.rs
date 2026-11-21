@@ -48,24 +48,32 @@ impl DependencyManager {
             .collect()
     }
 
-    /// Install arguments are deliberately local, exact, and script-free.
+    /// Pinned `package.json` + `package-lock.json` (npm lockfile v3, SHA-512 `integrity` for every
+    /// package). Embedded in the binary so `npm ci` verifies exactly what was reviewed.
+    pub const MOTION_RUNTIME_PACKAGE_JSON: &'static str =
+        include_str!("../../resources/motion-runtime/package.json");
+    pub const MOTION_RUNTIME_LOCKFILE: &'static str =
+        include_str!("../../resources/motion-runtime/package-lock.json");
+
+    /// Writes the pinned manifest and lockfile into an install stage.
+    pub fn write_motion_runtime_manifest(dir: &Path) -> AppResult<()> {
+        fs::write(dir.join("package.json"), Self::MOTION_RUNTIME_PACKAGE_JSON)?;
+        fs::write(dir.join("package-lock.json"), Self::MOTION_RUNTIME_LOCKFILE)?;
+        Ok(())
+    }
+
+    /// `npm ci` installs only what the embedded lockfile pins, verifies every integrity hash, and
+    /// never runs lifecycle scripts.
     pub fn motion_npm_install_args(runtime_dir: &Path) -> Vec<OsString> {
-        let mut args = vec![
-            OsString::from("install"),
+        vec![
+            OsString::from("ci"),
             OsString::from("--prefix"),
             runtime_dir.as_os_str().to_owned(),
-            OsString::from("--save-exact"),
             OsString::from("--ignore-scripts"),
             OsString::from("--no-audit"),
             OsString::from("--no-fund"),
             OsString::from("--global=false"),
-        ];
-        args.extend(
-            Self::motion_package_install_specs()
-                .into_iter()
-                .map(OsString::from),
-        );
-        args
+        ]
     }
 
     /// Run the official installer against an app-owned workspace and the MOTION profile only.
@@ -127,6 +135,7 @@ impl DependencyManager {
             .unwrap_or(false);
         packages_ready
             && manifest_ready
+            && Self::motion_node_binary().is_ok()
             && runtime_dir
                 .join(".agents")
                 .join("skills")
@@ -134,6 +143,14 @@ impl DependencyManager {
                 .join("SKILL.md")
                 .is_file()
             && Self::motion_browser_ready(&crate::platform::PathManager::motion_browser_dir())
+    }
+
+    /// True when every pinned package is present but no Node.js (managed or legacy) can run them.
+    fn packages_present_without_node(_runtime_dir: &Path, versions: &Option<Vec<String>>) -> bool {
+        versions
+            .as_ref()
+            .is_some_and(|values| values.iter().all(|v| v == MOTION_STUDIO_VERSION))
+            && Self::motion_node_binary().is_err()
     }
 
     pub async fn inspect_motion_studio() -> DependencyInfo {
@@ -161,8 +178,10 @@ impl DependencyManager {
             None
         } else if versions.is_some() && !all_exact {
             Some("Há pacotes MOTION em versões divergentes da versão gerenciada 1.1.1.".to_string())
+        } else if Self::packages_present_without_node(&runtime_dir, &versions) {
+            Some("Falta o ambiente de execução (Node.js) do Motion Studio. Use \"Preparar Motion Studio\" para concluir; nada precisa ser instalado manualmente.".to_string())
         } else if runtime_dir.exists() || browser_dir.exists() {
-            Some("A instalação gerenciada está incompleta; reinstale para validar pacotes, Skill e Chromium.".to_string())
+            Some("A preparação do Motion Studio ficou incompleta (possivelmente interrompida). Use \"Preparar Motion Studio\" para continuar; seus projetos não são afetados.".to_string())
         } else {
             None
         };
@@ -206,12 +225,22 @@ impl DependencyManager {
         })
     }
 
-    /// Resolves the active Node runtime used to launch app-managed MOTION packages.
+    /// Resolves the Node runtime used to launch app-managed MOTION packages.
+    ///
+    /// Order: the app-managed Node.js (pinned, verified) first; otherwise a system Node.js, which
+    /// only exists to keep runtimes installed by older app versions working.
     pub fn motion_node_binary() -> AppResult<PathBuf> {
-        Self::find_node_binary()
+        if let Some(managed) = crate::engines::motion_node::managed_node_binary() {
+            return Ok(managed);
+        }
+        Self::find_node_binary().map_err(|_| {
+            AppError::Dependency(
+                "O ambiente de execução do Motion Studio ainda não foi preparado. Abra o Setup e escolha \"Preparar Motion Studio\".".into(),
+            )
+        })
     }
 
-    fn resolve_npm_cli(node_binary: &Path) -> AppResult<PathBuf> {
+    pub fn resolve_npm_cli(node_binary: &Path) -> AppResult<PathBuf> {
         let mut candidates = Vec::new();
         if let Some(parent) = node_binary.parent() {
             candidates.push(parent.join("node_modules/npm/bin/npm-cli.js"));
@@ -287,6 +316,14 @@ impl DependencyManager {
             command.env("PLAYWRIGHT_BROWSERS_PATH", browser_dir);
         }
         command.env("npm_config_global", "false");
+        command.env("npm_config_update_notifier", "false");
+        command.env(
+            "npm_config_cache",
+            crate::platform::PathManager::motion_npm_cache_dir(),
+        );
+        if let Some(node_dir) = node_binary.parent() {
+            crate::engines::motion_node::prepend_to_path(&mut command, &[node_dir.to_path_buf()]);
+        }
         crate::platform::ProcessManager::configure_command(&mut command);
         let mut child = command.spawn().map_err(|error| {
             AppError::Dependency(format!("Falha ao iniciar etapa MOTION ({phase}): {error}"))
@@ -467,58 +504,30 @@ impl DependencyManager {
     }
 
     async fn run_motion_install(app: Option<&AppHandle>, cancel: Arc<AtomicBool>) -> AppResult<()> {
-        let node_shim = Self::find_node_binary()?;
         let runtime_root = crate::platform::PathManager::motion_runtime_root_dir();
         let browser_root = crate::platform::PathManager::motion_browser_root_dir();
-        fs::create_dir_all(&runtime_root)?;
-        fs::create_dir_all(&browser_root)?;
+        for dir in [&runtime_root, &browser_root] {
+            fs::create_dir_all(dir).map_err(|error| {
+                AppError::Dependency(format!(
+                    "Não foi possível gravar na pasta do aplicativo ({}): {error}. Verifique as permissões e o espaço em disco.",
+                    dir.display()
+                ))
+            })?;
+        }
         let runtime_stage = runtime_root.join(format!("runtime-staging-{}", Uuid::new_v4()));
         let browser_stage = browser_root.join(format!("browser-staging-{}", Uuid::new_v4()));
         fs::create_dir(&runtime_stage)?;
         fs::create_dir(&browser_stage)?;
 
         let install_result: AppResult<()> = async {
-            Self::emit_motion_progress(app, "validating", 2.0, "Verificando Node.js e caminhos gerenciados...");
-            let resolved_node = Self::run_motion_command(
-                app,
-                &cancel,
-                &node_shim,
-                &[OsString::from("-p"), OsString::from("process.execPath")],
-                &runtime_stage,
-                None,
-                "validating",
-                3.0,
-                "Resolvendo o executável Node.js real por meio do runtime...",
-            )
-            .await?;
-            let node_binary = PathBuf::from(resolved_node.trim());
-            if !node_binary.is_file() {
-                return Err(AppError::Dependency("Node.js informou um caminho de executável que não existe.".into()));
-            }
+            Self::emit_motion_progress(app, "validating", 2.0, "Preparando o Motion Studio...");
+            // Managed, pinned and hash-verified Node.js: the user never installs Node or npm.
+            let node_binary =
+                crate::engines::motion_node::ensure_managed_node(app, cancel.clone(), (3.0, 14.0))
+                    .await?;
             let npm_cli = Self::resolve_npm_cli(&node_binary)?;
-            let node_version = Self::run_motion_command(
-                app,
-                &cancel,
-                &node_binary,
-                &[OsString::from("--version")],
-                &runtime_stage,
-                None,
-                "validating",
-                5.0,
-                "Validando a versão de Node.js exigida pelo MOTION (>=20)...",
-            )
-            .await?;
-            let major = node_version
-                .trim()
-                .trim_start_matches('v')
-                .split('.')
-                .next()
-                .and_then(|value| value.parse::<u32>().ok())
-                .ok_or_else(|| AppError::Dependency("Não foi possível ler a versão do Node.js.".into()))?;
-            if major < 20 {
-                return Err(AppError::Dependency(format!("Node.js >=20 é obrigatório (encontrado {}).", node_version.trim())));
-            }
 
+            Self::write_motion_runtime_manifest(&runtime_stage)?;
             let mut npm_args = vec![
                 npm_cli.as_os_str().to_owned(),
             ];
@@ -532,7 +541,7 @@ impl DependencyManager {
                 None,
                 "downloading",
                 15.0,
-                "Baixando os quatro pacotes oficiais MOTION 1.1.1 com versões exatas e scripts desativados...",
+                "Baixando os pacotes do Motion Studio (versões fixas, integridade verificada)...",
             )
             .await?;
 
@@ -1025,6 +1034,34 @@ impl DependencyManager {
         dep_id: &str,
         cancel_token: Arc<AtomicBool>,
     ) -> AppResult<String> {
+        Self::download_file_mapped(
+            url,
+            dest_file,
+            expected_sha256,
+            max_bytes,
+            app_handle,
+            dep_id,
+            cancel_token,
+            None,
+            "Baixando componente...",
+        )
+        .await
+    }
+
+    /// Same as [`Self::download_file_with_progress`], but reports progress inside the
+    /// `(start, end)` percentage window of a larger multi-step install and uses `label`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_file_mapped(
+        url: &str,
+        dest_file: &Path,
+        expected_sha256: Option<&str>,
+        max_bytes: u64,
+        app_handle: Option<&AppHandle>,
+        dep_id: &str,
+        cancel_token: Arc<AtomicBool>,
+        window: Option<(f64, f64)>,
+        label: &str,
+    ) -> AppResult<String> {
         // Enforce HTTPS
         if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1") {
             return Err(AppError::Dependency(
@@ -1099,14 +1136,19 @@ impl DependencyManager {
                 };
 
                 if let Some(app) = app_handle {
+                    let overall = match window {
+                        Some((start, end)) => start + pct.clamp(0.0, 100.0) * (end - start) / 100.0,
+                        None => pct,
+                    };
                     let progress = DependencyInstallProgress {
                         dependency_id: dep_id.to_string(),
                         phase: "downloading".to_string(),
                         bytes_downloaded: downloaded_bytes,
                         total_bytes: total_size,
-                        percentage: (pct * 10.0).round() / 10.0,
+                        percentage: (overall * 10.0).round() / 10.0,
                         message: format!(
-                            "Baixando componente... {:.1} MB",
+                            "{} {:.1} MB",
+                            label,
                             downloaded_bytes as f64 / (1024.0 * 1024.0)
                         ),
                     };
@@ -1644,6 +1686,10 @@ impl DependencyManager {
         Self::remove_managed_directory(
             &crate::platform::PathManager::motion_browser_dir(),
             &browser_root,
+        )?;
+        Self::remove_managed_directory(
+            &crate::platform::PathManager::motion_node_dir(),
+            &runtime_root,
         )?;
         Ok(())
     }

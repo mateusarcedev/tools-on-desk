@@ -1817,20 +1817,45 @@ mod tests {
                 .map(|value| value.to_string_lossy().to_string())
                 .collect::<Vec<_>>(),
             vec![
-                "install",
+                "ci",
                 "--prefix",
                 "/tmp/toolsondesk-motion-runtime",
-                "--save-exact",
                 "--ignore-scripts",
                 "--no-audit",
                 "--no-fund",
                 "--global=false",
-                "@technomanceer/motion-core@1.1.1",
-                "@technomanceer/motion-cli@1.1.1",
-                "@technomanceer/motion-studio@1.1.1",
-                "@technomanceer/motion-studio-skills@1.1.1",
             ]
         );
+        // The embedded lockfile must pin exactly the four official packages, every entry with an
+        // integrity hash and resolved from the public npm registry only.
+        let lock: serde_json::Value =
+            serde_json::from_str(crate::engines::DependencyManager::MOTION_RUNTIME_LOCKFILE)
+                .expect("embedded lockfile is valid JSON");
+        let packages = lock["packages"].as_object().expect("packages");
+        for package in [
+            "motion-core",
+            "motion-cli",
+            "motion-studio",
+            "motion-studio-skills",
+        ] {
+            let entry = &packages[&format!("node_modules/@technomanceer/{package}")];
+            assert_eq!(entry["version"], "1.1.1", "{package}");
+        }
+        for (path, entry) in packages.iter().filter(|(path, _)| !path.is_empty()) {
+            assert!(
+                entry["integrity"]
+                    .as_str()
+                    .is_some_and(|value| value.starts_with("sha512-")),
+                "{path} must have a sha512 integrity"
+            );
+            assert!(
+                entry["resolved"]
+                    .as_str()
+                    .is_some_and(|value| value.starts_with("https://registry.npmjs.org/")),
+                "{path} must resolve from the public npm registry"
+            );
+        }
+        assert!(packages.contains_key("node_modules/playwright-core"));
         assert_eq!(
             crate::engines::DependencyManager::motion_studio_init_args(),
             vec![

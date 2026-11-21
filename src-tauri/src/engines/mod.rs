@@ -8,6 +8,7 @@ pub mod image_engine;
 pub mod media_engine;
 pub mod motion;
 pub mod motion_director;
+pub mod motion_node;
 pub mod motion_studio;
 pub mod nvidia;
 pub mod opencode;

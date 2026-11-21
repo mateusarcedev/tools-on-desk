@@ -1116,14 +1116,21 @@ impl MotionStudioManager {
         if let Some(browser_dir) = browser_dir {
             command.env("PLAYWRIGHT_BROWSERS_PATH", browser_dir);
         }
+        // Child tools of MOTION may spawn `node`/`ffmpeg` by name: expose the app-managed ones first,
+        // even when the machine has no Node.js (or no PATH at all).
+        let mut extra_dirs: Vec<PathBuf> = Vec::new();
+        if let Some(node_dir) = executable.parent().filter(|_| {
+            executable
+                .file_stem()
+                .is_some_and(|stem| stem.eq_ignore_ascii_case("node"))
+        }) {
+            extra_dirs.push(node_dir.to_path_buf());
+        }
         if let Some(ffmpeg_dir) = ffmpeg_dir {
-            if let Some(path) = std::env::var_os("PATH") {
-                let mut paths = vec![ffmpeg_dir.to_path_buf()];
-                paths.extend(std::env::split_paths(&path));
-                if let Ok(joined) = std::env::join_paths(paths) {
-                    command.env("PATH", joined);
-                }
-            }
+            extra_dirs.push(ffmpeg_dir.to_path_buf());
+        }
+        if !extra_dirs.is_empty() {
+            crate::engines::motion_node::prepend_to_path(&mut command, &extra_dirs);
         }
         crate::platform::ProcessManager::configure_command(&mut command);
         let mut child = command.spawn().map_err(|error| {

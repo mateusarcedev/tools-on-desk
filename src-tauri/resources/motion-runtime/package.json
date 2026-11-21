@@ -1,0 +1,13 @@
+{
+  "name": "toolsondesk-motion-runtime",
+  "version": "1.0.0",
+  "private": true,
+  "description": "App-managed MOTION runtime pinned by ToolsOnDesk (install with npm ci --ignore-scripts).",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@technomanceer/motion-cli": "1.1.1",
+    "@technomanceer/motion-core": "1.1.1",
+    "@technomanceer/motion-studio": "1.1.1",
+    "@technomanceer/motion-studio-skills": "1.1.1"
+  }
+}
