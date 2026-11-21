@@ -121,8 +121,50 @@ describe('Setup Center & Dependency Management Tests', () => {
     fireEvent.click(screen.getByText('Continuar para Ferramentas'));
 
     expect(await screen.findByText('MOTION Studio 1.1.1')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Instalar MOTION'));
+    fireEvent.click(screen.getByText('Preparar Motion Studio'));
     await waitFor(() => expect(install).toHaveBeenCalledWith('motion-studio'));
+  });
+
+  describe('MOTION Studio readiness messaging', () => {
+    const dep = (id: string, status: string, errorMessage?: string) => ({
+      id, name: id, description: '', category: 'audio_video', status, origin: 'managed',
+      isManaged: true, canInstall: true, canUpdate: false, canRemove: false, errorMessage,
+    });
+
+    async function openTools(dependencies: ReturnType<typeof dep>[]) {
+      const base = await TauriService.getSystemDiagnostics();
+      vi.spyOn(TauriService, 'getSystemDiagnostics').mockResolvedValue({ ...base, dependencies } as never);
+      render(<SetupCenterModal isOpen={true} onClose={vi.fn()} onFinished={vi.fn()} onShowToast={vi.fn()} />);
+      fireEvent.click(screen.getByText('Verificar meu computador'));
+      await waitFor(() => expect(screen.getByText('Verificação do Sistema')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('Continuar para Ferramentas'));
+      return screen.findByTestId('motion-readiness');
+    }
+
+    it('says the app is ready to generate videos only when MOTION and FFmpeg are both ready', async () => {
+      const line = await openTools([dep('ffmpeg', 'ready'), dep('ffprobe', 'ready'), dep('motion-studio', 'ready')]);
+      expect(line).toHaveTextContent('Pronto para gerar vídeos.');
+      expect(screen.queryByText('Preparar Motion Studio')).not.toBeInTheDocument();
+    });
+
+    it('explains that FFmpeg is missing when MOTION itself is ready', async () => {
+      const line = await openTools([dep('ffmpeg', 'not_installed'), dep('ffprobe', 'not_installed'), dep('motion-studio', 'ready')]);
+      expect(line).toHaveTextContent('falta o FFmpeg');
+      expect(line).not.toHaveTextContent('Pronto para gerar vídeos.');
+    });
+
+    it('shows the plain-language recovery message of an interrupted preparation', async () => {
+      const message = 'A preparação do Motion Studio ficou incompleta (possivelmente interrompida).';
+      const line = await openTools([dep('ffmpeg', 'ready'), dep('ffprobe', 'ready'), dep('motion-studio', 'not_installed', message)]);
+      expect(line).toHaveTextContent(message);
+      expect(screen.getByText('Preparar Motion Studio')).toBeInTheDocument();
+    });
+
+    it('tells a first-time user that no Node.js or npm is needed and what will be downloaded', async () => {
+      const line = await openTools([dep('ffmpeg', 'ready'), dep('ffprobe', 'ready'), dep('motion-studio', 'not_installed')]);
+      expect(line).toHaveTextContent('Não é preciso instalar Node.js nem npm');
+      expect(line).toHaveTextContent('integridade');
+    });
   });
 
   it('allows dismissing setup via "Configurar depois"', async () => {

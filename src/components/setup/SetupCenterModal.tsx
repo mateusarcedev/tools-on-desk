@@ -699,8 +699,18 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
                   <div style={{ fontSize: '11.5px', color: 'var(--fg-dim)', marginTop: 4 }}>
                     Motor local de frames, composição MP4, componentes e QA para o Creative Studio.
                   </div>
-                  <div style={{ fontSize: '10.5px', color: 'var(--fg-faint)', fontFamily: 'var(--mono)', marginTop: 2 }}>
-                    Pacotes fixados no diretório do ToolsOnDesk; inclui Chromium e a Skill explainer-motion.
+                  <div
+                    data-testid="motion-readiness"
+                    style={{
+                      fontSize: '11.5px',
+                      marginTop: 6,
+                      color: motionReady && mediaReady ? 'var(--mint)' : 'var(--fg-dim)',
+                    }}
+                  >
+                    {motionReady && mediaReady && 'Pronto para gerar vídeos.'}
+                    {motionReady && !mediaReady && 'O Motion Studio está pronto, mas falta o FFmpeg (acima) para gerar vídeos.'}
+                    {!motionReady && (motionInfo?.errorMessage
+                      || 'Não instalado. A preparação baixa uma única vez o ambiente de execução, os componentes e o navegador de renderização (cerca de 300 a 400 MB), verifica a integridade de cada arquivo e funciona offline depois disso. Não é preciso instalar Node.js nem npm.')}
                   </div>
                 </div>
 
@@ -711,7 +721,7 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
                     disabled={!!installingDep}
                     onClick={() => handleInstall('motion-studio')}
                   >
-                    Instalar MOTION
+                    Preparar Motion Studio
                   </Button>
                 )}
               </div>
