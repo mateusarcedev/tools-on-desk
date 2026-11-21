@@ -1,14 +1,15 @@
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import {
   MotionDirectorPlan,
   ScenePlan,
   MotionComposition,
   MotionLayer,
   MotionBriefing,
+  MotionProjectSource,
   ReferenceInput,
   CreativeSkill,
 } from '../../../types/creative';
-import { TauriService } from '../../../services/tauri';
+import { isTauri, TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
 import { MotionPlayer } from './MotionPlayer';
@@ -32,6 +33,12 @@ interface MotionStudioState {
   isGenerating: boolean;
   error: string | null;
   referenceFiles: ReferenceInput[];
+  projectId: string | null;
+  renderTaskId: string | null;
+  renderStatus: 'idle' | 'queued' | 'rendering' | 'completed' | 'failed' | 'canceled';
+  renderProgress: number;
+  renderPhase: string;
+  renderedVideoPath: string | null;
 }
 
 const initialBriefing: MotionBriefing = {
@@ -81,9 +88,56 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
     isGenerating: false,
     error: null,
     referenceFiles: [],
+    projectId: null,
+    renderTaskId: null,
+    renderStatus: 'idle',
+    renderProgress: 0,
+    renderPhase: '',
+    renderedVideoPath: null,
   });
 
   const [briefingOpen, setBriefingOpen] = useState(false);
+
+  useEffect(() => {
+    let unlistenProgress: (() => void) | undefined;
+    let unlistenCompleted: (() => void) | undefined;
+    let unlistenTask: (() => void) | undefined;
+    let active = true;
+    void TauriService.onMotionRenderProgress((event) => {
+      if (!state.projectId || event.project_id !== state.projectId) return;
+      setState((previous) => ({
+        ...previous,
+        renderStatus: 'rendering',
+        renderProgress: event.percentage,
+        renderPhase: event.message,
+      }));
+    }).then((unlisten) => { if (active) unlistenProgress = unlisten; else unlisten(); });
+    void TauriService.onMotionRenderCompleted((event) => {
+      if (!state.projectId || event.project_id !== state.projectId) return;
+      setState((previous) => ({
+        ...previous,
+        renderStatus: 'completed',
+        renderProgress: 100,
+        renderPhase: 'Vídeo e evidências salvos.',
+        renderedVideoPath: event.output_path,
+        renderTaskId: null,
+      }));
+    }).then((unlisten) => { if (active) unlistenCompleted = unlisten; else unlisten(); });
+    if (state.renderTaskId) {
+      unlistenTask = TauriService.onTaskStatusChanged((event) => {
+        if (event.id !== state.renderTaskId) return;
+        if (event.status === 'failed' || event.status === 'canceled') {
+          setState((previous) => ({ ...previous, renderStatus: event.status === 'failed' ? 'failed' : 'canceled', renderPhase: event.error || 'Tarefa MOTION encerrada.' }));
+        }
+      });
+    }
+    return () => {
+      active = false;
+      unlistenProgress?.();
+      unlistenCompleted?.();
+      unlistenTask?.();
+    };
+  }, [state.projectId, state.renderTaskId]);
 
   // Step 1: Briefing
   const handleBriefingComplete = useCallback((briefingData: { prompt: string; style: string; aspectRatio: string; recommendedSkills: string[] }) => {
@@ -207,8 +261,10 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
   // Step 4: Composition - Edit layers, timing, animations
   const updateComposition = useCallback((updates: Partial<MotionComposition>) => {
     setState(prev => ({ 
-      ...prev, 
-      composition: prev.composition ? { ...prev.composition, ...updates } : null 
+      ...prev,
+      composition: prev.composition ? { ...prev.composition, ...updates } : null,
+      renderedVideoPath: null,
+      renderStatus: 'idle',
     }));
   }, []);
 
@@ -217,6 +273,8 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
       if (!prev.composition) return prev;
       return {
         ...prev,
+        renderedVideoPath: null,
+        renderStatus: 'idle',
         composition: {
           ...prev.composition,
           scenes: prev.composition.scenes.map(scene => 
@@ -243,33 +301,97 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
   // Step 5: Preview and Render
   const handleRenderMp4 = async () => {
     if (!state.composition) return;
+    if (!isTauri()) {
+      setState((previous) => ({ ...previous, renderStatus: 'failed', renderPhase: 'Abra o Creative Studio no aplicativo ToolsOnDesk para renderizar pelo MOTION local.' }));
+      return;
+    }
     try {
       const filename = `motion_${Date.now()}.mp4`;
-      const path = await TauriService.renderMotionProject({
+      const sceneGraph = state.composition;
+      const assetsInUse = new Set(sceneGraph.scenes.flatMap((scene) => scene.layers.map((layer) => layer.asset_id).filter((id): id is string => Boolean(id))));
+      const registeredAssets = await TauriService.listCreativeAssets();
+      const source: MotionProjectSource = {
+        schema_version: 1,
+        briefing: [
+          state.briefing?.title ? `Título: ${state.briefing.title}` : null,
+          state.briefing?.project_type ? `Tipo: ${state.briefing.project_type}` : null,
+          state.briefing?.style ? `Estilo: ${state.briefing.style}` : null,
+          state.briefing?.audience ? `Público: ${state.briefing.audience}` : null,
+          state.briefing?.brand_identity ? `Identidade: ${state.briefing.brand_identity}` : null,
+          state.briefing?.prompt || state.editedPlan?.project.concept || sceneGraph.title,
+        ].filter(Boolean).join('\n\n'),
+        storyboard: (state.editedPlan?.scenes || []).map((scene) => ({
+          id: scene.id,
+          title: scene.title,
+          start_time: scene.start_time,
+          duration_sec: scene.duration_sec,
+          narration: scene.layers.find((layer) => layer.layer_type === 'text')?.content || null,
+          visual_description: [scene.description, scene.visual_cue, scene.camera_movement].filter(Boolean).join(' · '),
+        })),
+        scene_graph: sceneGraph,
+        assets: registeredAssets.filter((asset) => assetsInUse.has(asset.id)).map((asset) => ({
+          id: asset.id,
+          name: asset.name,
+          file_path: asset.file_path,
+          mime_type: asset.mime_type || 'application/octet-stream',
+          sha256: '',
+        })),
+        agent: {
+          id: state.editedPlan?.metadata.generator || 'motion-director',
+          name: 'ToolsOnDesk Creative Agent',
+          model: null,
+          skill: 'explainer-motion',
+        },
+      };
+      const sourceJson = JSON.stringify(source, null, 2);
+      let projectId = state.projectId;
+      if (projectId) {
+        const existing = await TauriService.getCreativeProject(projectId);
+        if (existing) {
+          await TauriService.updateCreativeProject({
+            ...existing,
+            title: state.editedPlan?.project.title || sceneGraph.title,
+            width: sceneGraph.width,
+            height: sceneGraph.height,
+            fps: sceneGraph.fps,
+            duration_sec: sceneGraph.duration_sec,
+            prompt: state.briefing?.prompt || state.editedPlan?.project.concept || null,
+            style: state.briefing?.style || state.editedPlan?.project.style || null,
+            data_json: sourceJson,
+          });
+        }
+      } else {
+        const project = await TauriService.createCreativeProject({
+          title: state.editedPlan?.project.title || sceneGraph.title || 'Motion Project',
+          project_type: 'motion',
+          aspect_ratio: state.briefing?.aspect_ratio || '16:9',
+          width: sceneGraph.width,
+          height: sceneGraph.height,
+          fps: sceneGraph.fps,
+          duration_sec: sceneGraph.duration_sec,
+          prompt: state.briefing?.prompt || state.editedPlan?.project.concept,
+          style: state.briefing?.style || state.editedPlan?.project.style,
+          model: source.agent.id,
+          skills_used: skills.filter((skill) => skill.enabled).map((skill) => skill.id),
+          data_json: sourceJson,
+        });
+        projectId = project.id;
+        setState((previous) => ({ ...previous, projectId }));
+        onProjectCreated?.(project.id);
+      }
+      if (!projectId) throw new Error('O projeto MOTION não foi criado.');
+      setState((previous) => ({ ...previous, renderStatus: 'queued', renderProgress: 0, renderPhase: 'Aguardando a fila local MOTION...', renderedVideoPath: null }));
+      const taskId = await TauriService.renderMotionProject({
+        project_id: projectId,
         composition_json: JSON.stringify(state.composition),
+        source_json: sourceJson,
         output_filename: filename,
         format: 'mp4',
         quality: 'high',
       });
-      alert(`Vídeo renderizado com sucesso: ${path}`);
-      // Create project record
-      const project = await TauriService.createCreativeProject({
-        title: state.editedPlan?.project.title || 'Motion Project',
-        project_type: 'motion',
-        aspect_ratio: state.briefing?.aspect_ratio || '16:9',
-        width: state.composition.width,
-        height: state.composition.height,
-        fps: state.composition.fps,
-        duration_sec: state.composition.duration_sec,
-        prompt: state.briefing?.prompt,
-        style: state.briefing?.style,
-        model: 'motion-director',
-        skills_used: skills.filter(s => s.enabled).map(s => s.id),
-        data_json: JSON.stringify(state.composition),
-      });
-      if (onProjectCreated) onProjectCreated(project.id);
+      setState((previous) => ({ ...previous, renderTaskId: taskId, renderStatus: 'queued' }));
     } catch (err: any) {
-      alert(`Falha ao renderizar: ${err?.message || err}`);
+      setState((previous) => ({ ...previous, renderStatus: 'failed', renderPhase: err?.message || String(err) }));
     }
   };
 
@@ -1070,7 +1192,21 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           composition={state.composition}
           onExportMp4={handleRenderMp4}
           onExportRemotion={handleExportRemotion}
+          renderedVideoPath={state.renderedVideoPath}
         />
+
+        {(state.renderStatus === 'queued' || state.renderStatus === 'rendering' || state.renderStatus === 'failed' || state.renderStatus === 'completed') && (
+          <div role="status" style={{ border: '1px solid var(--line)', borderRadius: 8, padding: 12, background: 'var(--surface)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, color: 'var(--fg)', fontSize: 12 }}>
+              <strong>{state.renderStatus === 'completed' ? 'Render MOTION concluído' : state.renderStatus === 'failed' ? 'Falha no render MOTION' : 'Render MOTION local'}</strong>
+              <span style={{ fontFamily: 'var(--font-mono, monospace)' }}>{Math.round(state.renderProgress)}%</span>
+            </div>
+            <div style={{ height: 4, marginTop: 8, borderRadius: 4, background: 'var(--line)', overflow: 'hidden' }}>
+              <div style={{ width: `${Math.max(0, Math.min(100, state.renderProgress))}%`, height: '100%', background: 'var(--mint)', transition: 'width 180ms ease' }} />
+            </div>
+            <div style={{ marginTop: 6, color: state.renderStatus === 'failed' ? 'var(--danger, #ef4444)' : 'var(--muted)', fontSize: 12 }}>{state.renderPhase}</div>
+          </div>
+        )}
 
         <div style={{ 
           backgroundColor: 'var(--surface)', 
@@ -1084,7 +1220,7 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           <h4 style={{ margin: 0, fontSize: 14, fontWeight: 600 }}>Exportar Projeto</h4>
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap' }}>
             <Button variant="primary" size="md" onClick={handleRenderMp4}>
-              <Icon name="video" size={16} /> Renderizar MP4 (FFmpeg)
+              <Icon name="video" size={16} /> Renderizar MP4 (MOTION Studio)
             </Button>
             <Button variant="secondary" size="md" onClick={handleExportRemotion}>
               <Icon name="code" size={16} /> Exportar .tsx (Remotion)

@@ -3,24 +3,32 @@ import { MotionComposition } from '../../../types/creative';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
 import { renderMotionCanvasFrame } from '../../../services/motionCanvasRenderer';
+import { convertFileSrc } from '@tauri-apps/api/core';
 
 interface MotionPlayerProps {
   composition: MotionComposition;
   onExportMp4?: () => void;
   onExportRemotion?: () => void;
+  renderedVideoPath?: string | null;
 }
 
 export const MotionPlayer: React.FC<MotionPlayerProps> = ({
   composition,
   onExportMp4,
   onExportRemotion,
+  renderedVideoPath,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
+  const [renderError, setRenderError] = useState<string | null>(null);
 
   const duration = composition.duration_sec || 5.0;
   const isLoop = true;
+
+  useEffect(() => {
+    if (renderedVideoPath) setIsPlaying(false);
+  }, [renderedVideoPath]);
 
   // Animation frame loop
   const animFrameRef = useRef<number | null>(null);
@@ -34,7 +42,16 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      renderMotionCanvasFrame(ctx, composition, timeSec, canvas.width, canvas.height);
+      try {
+        renderMotionCanvasFrame(ctx, composition, timeSec, canvas.width, canvas.height);
+        setRenderError(null);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        ctx.fillStyle = '#0B0F10';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        setRenderError((previous) => (previous === message ? previous : message));
+        setIsPlaying(false);
+      }
     },
     [composition]
   );
@@ -164,7 +181,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
         </div>
       </div>
 
-      {/* Canvas Viewport */}
+      {/* The exported file is the authoritative preview after a MOTION render. */}
       <div
         style={{
           flex: 1,
@@ -178,23 +195,68 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
           padding: 16,
         }}
       >
-        <canvas
-          ref={canvasRef}
-          width={composition.width || 1080}
-          height={composition.height || 1080}
-          style={{
-            maxWidth: '100%',
-            maxHeight: 480,
-            objectFit: 'contain',
-            borderRadius: 6,
-            boxShadow: '0 8px 30px rgba(0,0,0,0.7)',
-            border: '1px solid var(--line)',
-          }}
-        />
+        {renderedVideoPath ? (
+          <video
+            key={renderedVideoPath}
+            controls
+            playsInline
+            preload="metadata"
+            src={convertFileSrc(renderedVideoPath)}
+            style={{
+              maxWidth: '100%',
+              maxHeight: 480,
+              aspectRatio: `${composition.width} / ${composition.height}`,
+              objectFit: 'contain',
+              borderRadius: 6,
+              boxShadow: '0 8px 30px rgba(0,0,0,0.7)',
+              border: '1px solid var(--line)',
+              background: '#050708',
+            }}
+          />
+        ) : (
+          <canvas
+            ref={canvasRef}
+            width={composition.width || 1080}
+            height={composition.height || 1080}
+            style={{
+              maxWidth: '100%',
+              maxHeight: 480,
+              objectFit: 'contain',
+              borderRadius: 6,
+              boxShadow: '0 8px 30px rgba(0,0,0,0.7)',
+              border: '1px solid var(--line)',
+            }}
+          />
+        )}
+        {!renderedVideoPath && (
+          <span style={{ position: 'absolute', left: 24, bottom: 24, padding: '5px 8px', borderRadius: 6, background: 'rgba(11,15,16,.84)', color: 'var(--muted)', fontSize: 11 }}>
+            Prévia de edição · o MP4 homologado aparece aqui após o MOTION renderizar.
+          </span>
+        )}
+        {renderError && (
+          <div
+            role="alert"
+            style={{
+              position: 'absolute',
+              inset: 16,
+              display: 'grid',
+              placeContent: 'center',
+              gap: 8,
+              padding: 24,
+              border: '1px solid var(--line)',
+              borderRadius: 8,
+              backgroundColor: 'rgba(11, 15, 16, 0.94)',
+              color: 'var(--fg)',
+              textAlign: 'center',
+            }}
+          >
+            <strong>Prévia indisponível</strong>
+            <span style={{ color: 'var(--muted)' }}>{renderError}</span>
+          </div>
+        )}
       </div>
 
-      {/* Scrubber & Controls */}
-      <div
+      {!renderedVideoPath && <div
         style={{
           padding: '12px 16px',
           backgroundColor: 'var(--surface)',
@@ -255,10 +317,10 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
               fontFamily: 'var(--font-mono, monospace)',
             }}
           >
-            Motor: ToolsOnDesk Motion Engine (60 FPS Native)
+            Preview de edição · Scene Graph do ToolsOnDesk
           </div>
         </div>
-      </div>
+      </div>}
     </div>
   );
 };

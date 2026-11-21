@@ -249,9 +249,11 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
   const ffprobeInfo = diagnostics?.dependencies.find((d) => d.id === 'ffprobe');
   const ytdlpInfo = diagnostics?.dependencies.find((d) => d.id === 'yt-dlp');
   const libreOfficeInfo = diagnostics?.dependencies.find((d) => d.id === 'libreoffice');
+  const motionInfo = diagnostics?.dependencies.find((d) => d.id === 'motion-studio');
 
   const mediaReady = ffmpegInfo?.status === 'ready' && ffprobeInfo?.status === 'ready';
   const downloadReady = ytdlpInfo?.status === 'ready';
+  const motionReady = motionInfo?.status === 'ready';
 
   return (
     <div
@@ -670,6 +672,46 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
                     onClick={() => handleInstall('yt-dlp')}
                   >
                     Instalar
+                  </Button>
+                )}
+              </div>
+
+              {/* App-managed MOTION Studio runtime */}
+              <div
+                style={{
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 10,
+                  padding: 16,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 16,
+                }}
+              >
+                <div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <div style={{ fontWeight: 600, fontSize: '13.5px', color: 'var(--fg)' }}>
+                      MOTION Studio 1.1.1
+                    </div>
+                    {renderBadge(motionInfo?.status || 'not_installed')}
+                  </div>
+                  <div style={{ fontSize: '11.5px', color: 'var(--fg-dim)', marginTop: 4 }}>
+                    Motor local de frames, composição MP4, componentes e QA para o Creative Studio.
+                  </div>
+                  <div style={{ fontSize: '10.5px', color: 'var(--fg-faint)', fontFamily: 'var(--mono)', marginTop: 2 }}>
+                    Pacotes fixados no diretório do ToolsOnDesk; inclui Chromium e a Skill explainer-motion.
+                  </div>
+                </div>
+
+                {!motionReady && (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={!!installingDep}
+                    onClick={() => handleInstall('motion-studio')}
+                  >
+                    Instalar MOTION
                   </Button>
                 )}
               </div>

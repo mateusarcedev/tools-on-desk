@@ -61,6 +61,8 @@ import {
   RenderMotionOptions,
   MotionBriefing,
   MotionDirectorPlan,
+  MotionRenderCompletedEvent,
+  MotionRenderProgressEvent,
 } from '../types/creative';
 import { MigrationProgressEvent, MigrationStatus } from '../types/migration';
 
@@ -636,6 +638,19 @@ export const TauriService = {
             canRemove: false,
           },
           {
+            id: 'motion-studio',
+            name: 'MOTION Studio',
+            description: 'Motor local de renderização para o Creative Studio',
+            category: 'creative',
+            status: 'not_installed',
+            latestVersion: '1.1.1',
+            origin: 'unknown',
+            isManaged: true,
+            canInstall: true,
+            canUpdate: false,
+            canRemove: false,
+          },
+          {
             id: 'webview2',
             name: 'WebView2 Runtime',
             description: 'Ambiente de renderização visual da interface',
@@ -663,7 +678,12 @@ export const TauriService = {
   },
 
   async installDependency(name: string): Promise<void> {
-    if (!isTauri()) return;
+    if (!isTauri()) {
+      if (name === 'motion-studio') {
+        throw new Error('A instalação do MOTION Studio requer o aplicativo desktop ToolsOnDesk.');
+      }
+      return;
+    }
     await invoke('install_dependency', { name });
   },
 
@@ -917,8 +937,18 @@ export const TauriService = {
   },
 
   async renderMotionProject(options: RenderMotionOptions): Promise<string> {
-    if (!isTauri()) return '/mock/export.mp4';
+    if (!isTauri()) throw new Error('Renderização MOTION requer o motor local do ToolsOnDesk.');
     return await invoke<string>('render_motion_project', { options });
+  },
+
+  async onMotionRenderProgress(callback: (event: MotionRenderProgressEvent) => void): Promise<() => void> {
+    if (!isTauri()) return () => undefined;
+    return await listen<MotionRenderProgressEvent>('motion-render-progress', (event) => callback(event.payload));
+  },
+
+  async onMotionRenderCompleted(callback: (event: MotionRenderCompletedEvent) => void): Promise<() => void> {
+    if (!isTauri()) return () => undefined;
+    return await listen<MotionRenderCompletedEvent>('motion-render-completed', (event) => callback(event.payload));
   },
 
   async exportRemotionProject(compositionJson: string): Promise<string> {

@@ -32,6 +32,22 @@ export function calculateEasing(t: number, easing?: string): number {
 
 // Global image cache for canvas rendering (browser & headless)
 const imageCache: Map<string, HTMLImageElement> = new Map();
+const supportedComponents = new Set([
+  'animatedtext',
+  'animatedgrid',
+  'animatedarray',
+  'animatedchart',
+  'progresscounter',
+  'animatedbar',
+  'diagramnode',
+  'animatedconnector',
+  'featurecard',
+  'screenshotshowcase',
+  'logoreveal',
+  'shapereveal',
+  'comparisonchart',
+]);
+const supportedLayerTypes = new Set(['text', 'shape', 'badge', 'circle', 'gradient', 'image', 'screenshot', 'svg']);
 
 export function preloadImage(src: string, dataUri?: string): Promise<HTMLImageElement> {
   if (imageCache.has(src)) {
@@ -49,8 +65,7 @@ export function preloadImage(src: string, dataUri?: string): Promise<HTMLImageEl
       resolve(img);
     };
     img.onerror = (e) => {
-      console.warn('Failed to load image:', src, e);
-      resolve(img);
+      reject(new Error(`Failed to load authorized motion image: ${e instanceof Error ? e.message : String(src)}`));
     };
     img.src = dataUri || src;
   });
@@ -159,41 +174,85 @@ function renderAnimatedArray(
   y: number,
   w: number,
   h: number,
-  _progress: number,
-  sceneTime: number
+  progress: number,
+  _sceneTime: number
 ) {
   ctx.save();
-  let items = [1, 4, 7, 12, 19, 28, 42, 65];
-  try {
-    if (layer.content && layer.content.startsWith('[')) {
-      items = JSON.parse(layer.content);
+  const componentData = layer.component_data && typeof layer.component_data === 'object'
+    ? layer.component_data as Record<string, unknown>
+    : {};
+  let contentData: unknown;
+  const content = layer.content?.trim() || '';
+  if (content.startsWith('[') || content.startsWith('{')) {
+    try {
+      contentData = JSON.parse(content);
+    } catch {
+      throw new Error(`AnimatedArray layer "${layer.name || layer.id}" has invalid JSON data`);
     }
-  } catch {}
+  }
 
-  const cellCount = items.length;
+  const dataObject = contentData && typeof contentData === 'object' && !Array.isArray(contentData)
+    ? contentData as Record<string, unknown>
+    : {};
+  const rawItems = componentData.values ?? dataObject.values ?? (Array.isArray(contentData) ? contentData : null);
+  const items = rawItems ?? [1, 4, 7, 12, 19, 28, 42, 65];
+  if (!Array.isArray(items) || items.length < 1 || items.length > 128 || !items.every((item) => Number.isFinite(Number(item)))) {
+    throw new Error(`AnimatedArray layer "${layer.name || layer.id}" needs 1–128 numeric values`);
+  }
+  const numericItems = items.map(Number);
+  const algorithm = String(componentData.algorithm ?? dataObject.algorithm ?? layer.name ?? '').toLowerCase();
+  const targetValue = componentData.target ?? dataObject.target;
+  const target = Number.isFinite(Number(targetValue))
+    ? Number(targetValue)
+    : numericItems[Math.floor(numericItems.length * 0.65)];
+  const isConstant = algorithm.includes('o(1)') || algorithm.includes('constant') || algorithm.includes('direct_access');
+  const isBinarySearch = algorithm.includes('binary') || algorithm.includes('log');
+
+  type SearchStep = { index: number; low: number; high: number; found: boolean };
+  const steps: SearchStep[] = [];
+  if (isConstant) {
+    const configuredIndex = Number(componentData.index ?? dataObject.index ?? 3);
+    const index = Math.max(0, Math.min(numericItems.length - 1, Math.floor(configuredIndex)));
+    steps.push({ index, low: index, high: index, found: true });
+  } else if (isBinarySearch) {
+    for (let i = 1; i < numericItems.length; i++) {
+      if (numericItems[i] < numericItems[i - 1]) {
+        throw new Error(`Binary search layer "${layer.name || layer.id}" requires sorted numeric values`);
+      }
+    }
+    let low = 0;
+    let high = numericItems.length - 1;
+    while (low <= high && steps.length < 128) {
+      const mid = Math.floor((low + high) / 2);
+      const found = numericItems[mid] === target;
+      steps.push({ index: mid, low, high, found });
+      if (found) break;
+      if (numericItems[mid] < target) low = mid + 1;
+      else high = mid - 1;
+    }
+  } else {
+    for (let index = 0; index < numericItems.length; index++) {
+      const found = numericItems[index] === target;
+      steps.push({ index, low: index, high: numericItems.length - 1, found });
+      if (found) break;
+    }
+  }
+
+  const visibleStep = Math.min(steps.length - 1, Math.floor(Math.max(0, Math.min(1, progress)) * steps.length));
+  const current = steps[Math.max(0, visibleStep)];
+  const found = steps.slice(0, visibleStep + 1).some((step) => step.found);
+
+  const cellCount = numericItems.length;
   const gap = 10;
   const totalGaps = (cellCount - 1) * gap;
-  const boxW = Math.max(36, (w - totalGaps) / cellCount);
+  const boxW = Math.max(20, (w - totalGaps) / cellCount);
   const boxH = Math.min(boxW * 1.1, h * 0.7);
-
-  // Determine active index based on mode or time
-  let activeIndex = 0;
-  const mode = layer.name.toLowerCase();
-  if (mode.includes('o(1)') || mode.includes('constant')) {
-    activeIndex = 3; // O(1) direct access
-  } else if (mode.includes('log') || mode.includes('binary')) {
-    // Binary search halving: starts middle, then subdivides
-    const step = Math.floor(sceneTime * 1.5) % 3;
-    activeIndex = step === 0 ? 3 : step === 1 ? 5 : 6;
-  } else {
-    // Linear scan
-    activeIndex = Math.min(cellCount - 1, Math.floor(sceneTime * 2.5) % cellCount);
-  }
 
   for (let i = 0; i < cellCount; i++) {
     const bx = x + i * (boxW + gap);
     const by = y + (h - boxH) / 2;
-    const isActive = i === activeIndex;
+    const isActive = i === current.index;
+    const isCandidate = i >= current.low && i <= current.high;
 
     // Box background
     ctx.save();
@@ -203,25 +262,25 @@ function renderAnimatedArray(
       ctx.shadowColor = '#15F5BA';
       ctx.shadowBlur = 16;
     } else {
-      ctx.fillStyle = '#141A1C';
+      ctx.fillStyle = isCandidate ? '#141A1C' : '#0E1315';
     }
     ctx.fill();
 
     // Box border
-    ctx.strokeStyle = isActive ? '#15F5BA' : '#1F292B';
+    ctx.strokeStyle = isActive ? '#15F5BA' : isCandidate ? '#1F292B' : '#182022';
     ctx.lineWidth = isActive ? 2 : 1;
     ctx.stroke();
     ctx.restore();
 
     // Value text
-    ctx.fillStyle = isActive ? '#0B0F10' : '#F3F4F6';
+    ctx.fillStyle = isActive ? '#0B0F10' : isCandidate ? '#F3F4F6' : '#667173';
     ctx.font = `bold ${Math.round(boxH * 0.42)}px 'Geist Mono', monospace`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText(String(items[i]), bx + boxW / 2, by + boxH / 2);
+    ctx.fillText(String(numericItems[i]), bx + boxW / 2, by + boxH / 2);
 
     // Index label below
-    ctx.fillStyle = isActive ? '#15F5BA' : '#9AA6A8';
+    ctx.fillStyle = isActive ? '#15F5BA' : isCandidate ? '#9AA6A8' : '#566163';
     ctx.font = `500 ${Math.round(boxH * 0.22)}px 'Geist Mono', monospace`;
     ctx.fillText(`[${i}]`, bx + boxW / 2, by + boxH + 18);
 
@@ -241,6 +300,15 @@ function renderAnimatedArray(
       ctx.fillText(`arr[${i}]`, bx + boxW / 2, arrowY - 16);
     }
   }
+
+  ctx.fillStyle = '#15F5BA';
+  ctx.font = `bold ${Math.max(12, Math.round(h * 0.07))}px 'Geist Mono', monospace`;
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillText(found ? `FOUND ${target}` : `SEARCHING FOR ${target}`, x, y + h);
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#9AA6A8';
+  ctx.fillText(`COMPARISONS: ${visibleStep + 1}`, x + w, y + h);
   ctx.restore();
 }
 
@@ -958,6 +1026,10 @@ export function renderMotionCanvasFrame(
       const compType = (layer.component_type || '').toLowerCase();
       const nameLower = (layer.name || '').toLowerCase();
 
+      if (compType && !supportedComponents.has(compType)) {
+        throw new Error(`Unsupported motion component "${layer.component_type}" on layer "${layer.name || layer.id}"`);
+      }
+
       const isComp = (target: string) =>
         lType === target ||
         compType === target ||
@@ -989,7 +1061,7 @@ export function renderMotionCanvasFrame(
         renderShapeReveal(ctx, layer, lx, ly, lw, lh, progress);
       } else if (isComp('comparisonchart')) {
         renderComparisonChart(ctx, layer, lx, ly, lw, lh, progress);
-      } else if (lType === 'text') {
+      } else if (lType === 'text' || isComp('animatedtext')) {
         const fontSize = (layer.font_size || 48) * scale;
         const fontFam = layer.font_family || 'Geist';
         const fontWeight = layer.font_weight || 'bold';
@@ -1078,13 +1150,10 @@ export function renderMotionCanvasFrame(
         if (img) {
           ctx.drawImage(img, lx, ly, lw, lh);
         } else {
-          // Placeholder card
-          drawRoundRect(ctx, lx, ly, lw, lh, 8);
-          ctx.fillStyle = '#141A1C';
-          ctx.fill();
-          ctx.strokeStyle = '#1F292B';
-          ctx.stroke();
+          throw new Error(`Motion image asset did not load for layer "${layer.name || layer.id}"`);
         }
+      } else if (!supportedLayerTypes.has(lType)) {
+        throw new Error(`Unsupported motion layer type "${layer.layer_type}" on layer "${layer.name || layer.id}"`);
       }
 
       ctx.restore();

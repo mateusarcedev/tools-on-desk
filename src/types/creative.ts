@@ -145,6 +145,56 @@ export interface MotionComposition {
   audio_track?: MotionAudioTrack;
 }
 
+export interface MotionStoryboardScene {
+  id: string;
+  title: string;
+  start_time: number;
+  duration_sec: number;
+  narration?: string | null;
+  visual_description: string;
+}
+
+export interface MotionSourceAsset {
+  id: string;
+  name: string;
+  file_path: string;
+  mime_type: string;
+  sha256: string;
+}
+
+export interface MotionAgentSource {
+  id: string;
+  name: string;
+  model?: string | null;
+  skill: 'explainer-motion' | string;
+}
+
+/** Versioned, editable source saved alongside every MOTION render. */
+export interface MotionProjectSource {
+  schema_version: 1;
+  briefing: string;
+  storyboard: MotionStoryboardScene[];
+  scene_graph: MotionComposition;
+  assets: MotionSourceAsset[];
+  agent: MotionAgentSource;
+}
+
+export interface MotionRenderProgressEvent {
+  project_id: string;
+  run_id: string;
+  phase: string;
+  percentage: number;
+  frame: number;
+  total_frames: number;
+  message: string;
+}
+
+export interface MotionRenderCompletedEvent {
+  project_id: string;
+  run_id: string;
+  output_path: string;
+}
+
 export interface MotionScene {
   id: string;
   title: string;
@@ -174,7 +224,7 @@ export interface ShadowPlan {
 
 export interface MotionLayer {
   id: string;
-  layer_type: string; // 'text' | 'image' | 'shape' | 'badge' | 'gradient' | 'svg' | 'icon' | 'chart' | components
+  layer_type: 'text' | 'image' | 'screenshot' | 'shape' | 'badge' | 'circle' | 'gradient' | 'svg' | 'icon' | 'chart' | 'component' | (string & {});
   name: string;
   content: string;
   start_time: number;
@@ -201,7 +251,7 @@ export interface MotionLayer {
   gradient?: GradientPlan;
   shadow?: ShadowPlan;
   component_type?: string;
-  component_data?: any;
+  component_data?: Record<string, unknown>;
 }
 
 export interface MotionAnimation {
@@ -220,6 +270,7 @@ export interface MotionAudioTrack {
 export interface RenderMotionOptions {
   project_id?: string;
   composition_json: string;
+  source_json?: string;
   output_filename: string;
   format: 'mp4' | 'webm' | 'png_sequence';
   quality: 'standard' | 'high' | 'ultra';

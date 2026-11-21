@@ -105,6 +105,26 @@ describe('Setup Center & Dependency Management Tests', () => {
     });
   });
 
+  it('offers the pinned managed MOTION Studio dependency in tool setup', async () => {
+    const install = vi.spyOn(TauriService, 'installDependency').mockResolvedValue();
+    render(
+      <SetupCenterModal
+        isOpen={true}
+        onClose={vi.fn()}
+        onFinished={vi.fn()}
+        onShowToast={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByText('Verificar meu computador'));
+    await waitFor(() => expect(screen.getByText('Verificação do Sistema')).toBeInTheDocument());
+    fireEvent.click(screen.getByText('Continuar para Ferramentas'));
+
+    expect(await screen.findByText('MOTION Studio 1.1.1')).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Instalar MOTION'));
+    await waitFor(() => expect(install).toHaveBeenCalledWith('motion-studio'));
+  });
+
   it('allows dismissing setup via "Configurar depois"', async () => {
     const handleClose = vi.fn();
     const handleFinished = vi.fn();
