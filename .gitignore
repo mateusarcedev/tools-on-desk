@@ -36,3 +36,12 @@ release-standalone/
 # Does not untrack files already committed.
 exports/**/frames_*/
 src-tauri/exports/**/frames_*/
+
+# Homologation evidence is archived outside git (see docs/evidence/README.md). Nothing is deleted locally.
+# Small fixtures stay trackable: exports/mission_10_3/sources/, assets/, EVIDENCE_INDEX.md.
+exports/mission_10_3/homologation/
+exports/mission_10_3/smoke/
+exports/**/frames/
+exports/mission_10_3/**/*.mp4
+!exports/mission_10_3/big_o/*.mp4
+!exports/mission_10_3/promo/*.mp4

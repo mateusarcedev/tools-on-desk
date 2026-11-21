@@ -1,0 +1,13 @@
+{
+  "schema": "toolsondesk-motion-ad-assets@1",
+  "captured_at": "2026-11-21T06:21:34.409Z",
+  "viewport": {
+    "width": 1600,
+    "height": 900
+  },
+  "source": "Local ToolsOnDesk Vite build; rendered React screens with inert local Tauri IPC responses for read-only UI loading.",
+  "files": [
+    "creative-studio-overview.png",
+    "creative-studio-motion.png"
+  ]
+}
