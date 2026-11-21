@@ -7,7 +7,7 @@ The MOTION composition adapter (`scripts/motion_composition_adapter.mjs`) and th
 
 | Consumer | Location |
 |---|---|
-| Application (shipped) | `PathManager::motion_runtime_dir()` = `<app data>/ToolsOnDesk/motion/runtime`. Installed by `DependencyManager::install_motion_studio` (Setup Center) with `npm install --ignore-scripts`. Needs system Node.js + npm and network on first install. No developer paths are involved. |
+| Application (shipped) | Managed Node.js (pinned, hash-verified) in `PathManager::motion_node_dir()` + packages from the embedded lockfile in `PathManager::motion_runtime_dir()` = `<app data>/ToolsOnDesk/motion/{node,runtime}`. Prepared by `DependencyManager::install_motion_studio` (Setup Center, "Preparar Motion Studio"). **No system Node.js/npm needed.** See `docs/MOTION-RUNTIME-DISTRIBUTION.md`. |
 | Node tests / scripts | `MOTION_RUNTIME_DIR` |
 
 Expected layout: `$MOTION_RUNTIME_DIR/node_modules/@technomanceer/motion-core/{package.json,index.js}`
@@ -25,14 +25,19 @@ node --test tests/*.test.mjs
 Without `MOTION_RUNTIME_DIR` the 7 adapter tests are **skipped** with a reason (the 5 frame-contract
 tests still run). In CI set `MOTION_RUNTIME_REQUIRED=1` so a missing runtime **fails** instead.
 
-To create a runtime from scratch (network access, not done automatically):
+To create a runtime from scratch (network access, not done automatically) use the same pinned
+lockfile the app embeds:
 
 ```bash
 mkdir -p "$HOME/.cache/ToolsOnDesk/motion-test-runtime" && cd "$_"
-npm init -y >/dev/null
-npm install --ignore-scripts --save-exact \
-  @technomanceer/motion-core@1.1.1 @technomanceer/motion-cli@1.1.1 \
-  @technomanceer/motion-studio@1.1.1 @technomanceer/motion-studio-skills@1.1.1
+cp /path/to/repo/src-tauri/resources/motion-runtime/package*.json .
+npm ci --ignore-scripts
+```
+
+Full proof without any system Node (downloads Node ~58 MB + packages ~85 MB, temp dir, self-cleaning):
+
+```bash
+cargo test --manifest-path src-tauri/Cargo.toml --test m11_managed_runtime -- --ignored --nocapture
 ```
 
 ## Component vocabularies
