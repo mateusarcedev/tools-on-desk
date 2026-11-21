@@ -162,8 +162,79 @@ describe('Setup Center & Dependency Management Tests', () => {
 
     it('tells a first-time user that no Node.js or npm is needed and what will be downloaded', async () => {
       const line = await openTools([dep('ffmpeg', 'ready'), dep('ffprobe', 'ready'), dep('motion-studio', 'not_installed')]);
-      expect(line).toHaveTextContent('Não é preciso instalar Node.js nem npm');
+      expect(line).toHaveTextContent('Não é preciso instalar Node.js, npm, FFmpeg nem Chromium');
       expect(line).toHaveTextContent('integridade');
+    });
+  });
+
+  describe('MOTION Studio per-component readiness (desktop backend)', () => {
+    const comp = (id: string, name: string, status: string, detail: string, action?: string) => ({ id, name, status, detail, action });
+    const allReadyComponents = () => [
+      comp('node', 'Ambiente de execução (Node.js)', 'ready', 'Node.js v24.22.3 gerenciado pelo aplicativo.'),
+      comp('motion-core', 'MOTION Core', 'ready', 'MOTION Core 1.1.1.'),
+      comp('npm-deps', 'Pacotes do Motion Studio (npm)', 'ready', 'Pacotes oficiais fixados e verificados.'),
+      comp('chromium', 'Navegador de renderização (Chromium)', 'ready', 'Chromium 159.0.8154.6 instalado e verificado.'),
+      comp('ffmpeg', 'FFmpeg', 'ready', 'ffmpeg version n8.1.3 (gerenciado pelo aplicativo)'),
+      comp('ffprobe', 'ffprobe', 'ready', 'ffprobe version n8.1.3 (gerenciado pelo aplicativo)'),
+    ];
+
+    async function openTools(readiness: unknown) {
+      vi.spyOn(TauriService, 'getMotionReadiness').mockResolvedValue(readiness as never);
+      render(<SetupCenterModal isOpen={true} onClose={vi.fn()} onFinished={vi.fn()} onShowToast={vi.fn()} />);
+      fireEvent.click(screen.getByText('Verificar meu computador'));
+      await waitFor(() => expect(screen.getByText('Verificação do Sistema')).toBeInTheDocument());
+      fireEvent.click(screen.getByText('Continuar para Ferramentas'));
+      return screen.findByTestId('motion-components');
+    }
+
+    it('lists every component and says ready only when all of them are ready', async () => {
+      const list = await openTools({ platform: 'linux-x86_64', ready: true, components: allReadyComponents() });
+      expect(list.querySelectorAll('li')).toHaveLength(6);
+      expect(screen.getByTestId('motion-readiness')).toHaveTextContent('Pronto para gerar vídeos.');
+      expect(screen.queryByText('Preparar Motion Studio')).not.toBeInTheDocument();
+      expect(screen.getByText('Testar renderização')).toBeInTheDocument();
+    });
+
+    it('does not claim readiness when a component is missing and offers to prepare it', async () => {
+      const components = allReadyComponents();
+      components[3] = comp('chromium', 'Navegador de renderização (Chromium)', 'missing', 'Será baixado uma vez.', 'Use "Preparar Motion Studio".');
+      await openTools({ platform: 'linux-x86_64', ready: false, components });
+      expect(screen.getByTestId('motion-readiness')).not.toHaveTextContent('Pronto para gerar vídeos.');
+      expect(screen.getByTestId('motion-readiness')).toHaveTextContent('Veja abaixo o que falta');
+      expect(screen.getByTestId('motion-component-chromium')).toHaveTextContent('Será baixado uma vez.');
+      expect(screen.getByText('Preparar Motion Studio')).toBeInTheDocument();
+      expect(screen.queryByText('Testar renderização')).not.toBeInTheDocument();
+    });
+
+    it('shows Linux system-library instructions and does not offer a pointless download', async () => {
+      const hint = 'Faltam bibliotecas do sistema exigidas pelo navegador de renderização: libnss3.so. Peça a um administrador o comando: sudo apt-get install -y libnss3';
+      const components = allReadyComponents();
+      components[3] = comp('chromium', 'Navegador de renderização (Chromium)', 'blocked', hint, 'Instale as bibliotecas indicadas e use "Verificar novamente".');
+      await openTools({ platform: 'linux-x86_64', ready: false, components });
+      expect(screen.getByTestId('motion-component-chromium')).toHaveTextContent('sudo apt-get install -y libnss3');
+      expect(screen.queryByText('Preparar Motion Studio')).not.toBeInTheDocument();
+      expect(screen.getByText('Verificar novamente')).toBeInTheDocument();
+    });
+
+    it('runs the real render probe on demand and shows its outcome', async () => {
+      const probe = vi.spyOn(TauriService, 'probeMotionRender').mockResolvedValue({ passed: true, message: 'Teste concluído: vídeo H.264 de teste gerado e lido.' });
+      await openTools({ platform: 'linux-x86_64', ready: true, components: allReadyComponents() });
+      fireEvent.click(screen.getByText('Testar renderização'));
+      await waitFor(() => expect(probe).toHaveBeenCalled());
+      expect(await screen.findByTestId('motion-probe')).toHaveTextContent('Teste concluído');
+    });
+
+    it('lets the user cancel a running preparation', async () => {
+      const cancel = vi.spyOn(TauriService, 'cancelDependencyInstall').mockResolvedValue(true);
+      let finish: () => void = () => {};
+      vi.spyOn(TauriService, 'installDependency').mockImplementation(() => new Promise<void>((resolve) => { finish = resolve; }));
+      const components = allReadyComponents();
+      components[3] = comp('chromium', 'Navegador de renderização (Chromium)', 'missing', 'Será baixado uma vez.');
+      await openTools({ platform: 'linux-x86_64', ready: false, components });
+      fireEvent.click(screen.getByText('Preparar Motion Studio'));
+      fireEvent.click(await screen.findByText('Cancelar'));
+      await waitFor(() => expect(cancel).toHaveBeenCalledWith('motion-studio'));
+      finish();
     });
   });
 

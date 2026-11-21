@@ -33,6 +33,8 @@ import {
 import {
   DependencyInfo,
   DependencyInstallProgress,
+  MotionReadiness,
+  RenderProbe,
   FirstRunStatus,
   SystemDiagnostics,
 } from '../types/dependencies';
@@ -685,6 +687,26 @@ export const TauriService = {
       return;
     }
     await invoke('install_dependency', { name });
+  },
+
+  /** Per-component readiness of the Motion Studio. `null` outside the desktop app (never faked). */
+  async getMotionReadiness(): Promise<MotionReadiness | null> {
+    if (!isTauri()) return null;
+    return await invoke<MotionReadiness>('get_motion_readiness');
+  },
+
+  /** Real probe: launches Chromium and encodes a tiny video. Desktop app only. */
+  async probeMotionRender(): Promise<RenderProbe> {
+    if (!isTauri()) {
+      return { passed: false, message: 'O teste de renderização só está disponível no aplicativo desktop.' };
+    }
+    return await invoke<RenderProbe>('probe_motion_render');
+  },
+
+  /** Asks the running install of `name` to stop safely. Returns false when none is running. */
+  async cancelDependencyInstall(name: string): Promise<boolean> {
+    if (!isTauri()) return false;
+    return await invoke<boolean>('cancel_dependency_install', { name });
   },
 
   async updateDependency(name: string): Promise<void> {
