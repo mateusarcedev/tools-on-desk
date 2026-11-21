@@ -804,7 +804,7 @@ impl MotionStudioManager {
             }
         }
         // Render validated and manifest written: frames are regenerable; KEEP_FRAMES=1 preserves them.
-        crate::engines::renderer::cleanup_frames_after_success(&frames_dir);
+        crate::engines::renderer::cleanup_frames_if_output_valid(&frames_dir, &export_path);
         (progress_cb)(1.0);
         Self::emit_progress(
             &app,
