@@ -621,7 +621,13 @@ per scene, transitions between scenes, exits before the next beat. Avoid static 
 CONSTRAINTS:
 1. ALL numeric values must be valid numbers (not strings)
 2. ALL colors must be hex strings (e.g., "15F5BA" with leading #)
-3. Transform values (x,y,width,height) are 0.0-1.0 relative
+3. Transform values (x,y,width,height) are 0.0-1.0 relative. x,y are the TOP-LEFT corner of the
+   layer box, NOT its centre (a full-frame background is x=0,y=0,width=1,height=1; a centred box of
+   width 0.8 has x=0.1). anchor_x/anchor_y only set the pivot for rotation/scale.
+   SAFE AREA: keep every text/icon box inside [0.06, 0.94] horizontally and vertically; text wraps
+   inside its box width, so give titles a wide box (≈0.88) and a font size that fits.
+   Shapes: put the geometry in component_data.shape (rectangle, rounded_rectangle, circle, ellipse,
+   ring, pill, line); shape content is NOT displayed — use a text layer for words.
 4. Layer start_time and duration_sec are in seconds
 5. Animation keyframe time is 0.0-1.0 relative to layer duration
 6. Use the brand typography/colors given in the briefing. If none is given, propose a palette and

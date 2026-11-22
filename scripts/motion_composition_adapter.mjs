@@ -205,6 +205,48 @@ export function resolveInlineSvg(layer, core) {
   return result.svg;
 }
 
+// Presentation attributes of a root <svg> that its children inherit (Lucide icons put
+// fill="none" stroke="<color>" on the root). Dropping them made icons render black-filled.
+const INHERITED_SVG_ATTRS = ['fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-dasharray', 'stroke-opacity', 'fill-opacity', 'fill-rule', 'color', 'opacity'];
+export function rootPresentationAttrs(svg) {
+  const root = svg.match(/<svg\b([^>]*)>/i)?.[1] ?? '';
+  return INHERITED_SVG_ATTRS
+    .map((name) => {
+      const m = root.match(new RegExp(`\\s${name}\\s*=\\s*("([^"]*)"|'([^']*)')`, 'i'));
+      return m ? ` ${name}="${escAttr(m[2] ?? m[3])}"` : '';
+    })
+    .join('');
+}
+
+// Shape semantics (M18): geometry, text and accessible label are separate. A shape never shows its
+// geometry name as text. `component_data.shape` declares the geometry; legacy projects that put
+// the geometry word in `content` are read as geometry, not as a label.
+export const SHAPE_KINDS = new Set(['rectangle', 'rounded_rectangle', 'circle', 'ellipse', 'ring', 'pill', 'line']);
+const SHAPE_WORDS = new Map([
+  ['rect', 'rectangle'], ['rectangle', 'rectangle'], ['retangulo', 'rectangle'], ['retângulo', 'rectangle'], ['square', 'rectangle'], ['quadrado', 'rectangle'],
+  ['rounded rectangle', 'rounded_rectangle'], ['rounded_rectangle', 'rounded_rectangle'], ['rounded rect', 'rounded_rectangle'], ['card', 'rounded_rectangle'],
+  ['circle', 'circle'], ['círculo', 'circle'], ['circulo', 'circle'], ['dot', 'circle'], ['orb', 'circle'],
+  ['ellipse', 'ellipse'], ['elipse', 'ellipse'], ['oval', 'ellipse'],
+  ['ring', 'ring'], ['anel', 'ring'], ['donut', 'ring'],
+  ['pill', 'pill'], ['capsule', 'pill'], ['cápsula', 'pill'], ['line', 'line'], ['linha', 'line'],
+]);
+export function geometryWord(content) {
+  return SHAPE_WORDS.get(String(content ?? '').trim().toLowerCase().replace(/\s+/g, ' ')) ?? null;
+}
+export function resolveShape(layer) {
+  const declared = layer.component_data?.shape;
+  if (declared !== undefined) {
+    const kind = String(declared).toLowerCase();
+    if (!SHAPE_KINDS.has(kind)) fail('UNSUPPORTED_SHAPE', `A forma "${declared}" do layer ${layer.id} não é suportada; use ${[...SHAPE_KINDS].join(', ')}.`, { layerId: layer.id });
+    return { kind, label: layer.component_data?.label ?? (layer.layer_type === 'badge' ? layer.content : '') };
+  }
+  const fromContent = geometryWord(layer.content);
+  const kind = layer.layer_type === 'circle' ? 'circle' : fromContent ?? 'rounded_rectangle';
+  // Only badges (or an explicit component_data.label) carry visible text inside a shape.
+  const label = layer.component_data?.label ?? (layer.layer_type === 'badge' && !fromContent ? layer.content : '');
+  return { kind, label, ignoredContent: !fromContent && layer.layer_type !== 'badge' && layer.content ? layer.content : null };
+}
+
 export class MotionCompositionAdapterError extends Error {
   constructor(code, message, details) {
     super(message);
@@ -425,12 +467,13 @@ function buildText(layer) {
   const alignment = ({ left: 'start', center: 'middle', right: 'end' })[layer.text_align ?? 'left'];
   if (!alignment) fail('INVALID_COMPOSITION', `Alinhamento do texto inválido no layer ${layer.id}.`);
   const x = layer.x + (alignment === 'start' ? 0 : alignment === 'middle' ? layer.width / 2 : layer.width);
-  const y = layer.y + Math.min(size, layer.height);
   const color = safeColor(layer.color, '#F3F4F6', `${layer.id}.color`);
+  // The page runtime lays this text out (wrap + fit + vertical centring) before the first frame;
+  // the raw content stays in data-text so layout never depends on a previous pass.
   return xmlTag('text', {
-    x, y, fill: color, 'font-size': size, 'font-family': escAttr(String(layer.font_family ?? 'Geist, sans-serif')),
+    x, y: layer.y, fill: color, 'font-size': size, 'font-family': escAttr(String(layer.font_family ?? 'Geist, sans-serif')),
     'font-weight': weight, 'text-anchor': alignment, 'dominant-baseline': 'hanging',
-    'data-motion-text-layer': layer.id,
+    'data-motion-text-layer': layer.id, 'data-text': layer.content,
   }, escText(layer.content));
 }
 
@@ -503,19 +546,40 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
     body = `<foreignObject x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" data-motion-component="${escAttr(config.component)}"><iframe title="${escAttr(layer.name)}" data-motion-component-frame="${frameIndex}" sandbox="allow-scripts allow-same-origin" srcdoc="${escapedHtml}" style="border:0;width:100%;height:100%"></iframe></foreignObject>`;
   } else if (layer.layer_type === 'text') {
     body = buildText(layer);
-  } else if (layer.layer_type === 'shape' || layer.layer_type === 'badge' || layer.layer_type === 'circle' || layer.layer_type === 'gradient') {
-    const fill = layer.layer_type === 'gradient' ? buildGradient(layer, index) : null;
-    if (fill) defs.push(fill.definition);
-    const radius = layer.layer_type === 'circle' ? Math.min(layer.width, layer.height) / 2 : finite(layer.border_radius, 8, `${layer.id}.border_radius`, { min: 0, max: 10000 });
+    runtimeSpec.blocks.push({ layerId: layer.id, x: layer.x, y: layer.y, w: layer.width, h: layer.height });
+  } else if (layer.layer_type === 'gradient') {
+    const fill = buildGradient(layer, index);
+    defs.push(fill.definition);
+    const radius = finite(layer.border_radius, 0, `${layer.id}.border_radius`, { min: 0, max: 10000 });
+    body = `<rect x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" rx="${radius}" fill="${fill.fill}"/>`;
+  } else if (layer.layer_type === 'shape' || layer.layer_type === 'badge' || layer.layer_type === 'circle') {
+    const shape = resolveShape(layer);
+    if (shape.ignoredContent) {
+      manifest.diagnostics.push({ layer_id: layer.id, code: 'SHAPE_CONTENT_IGNORED', kind: 'shape', message: `O texto "${String(shape.ignoredContent).slice(0, 40)}" da forma ${layer.id} não é exibido: formas não mostram texto; use uma camada de texto ou component_data.label.` });
+    }
     const shapeColor = safeColor(layer.background_color ?? layer.color, '#15F5BA', `${layer.id}.background_color`);
     const border = finite(layer.border_width, 0, `${layer.id}.border_width`, { min: 0, max: 1000 });
-    const rect = layer.layer_type === 'circle'
-      ? `<circle cx="${cx}" cy="${cy}" r="${radius}" fill="${fill?.fill ?? shapeColor}" stroke="${escAttr(safeColor(layer.border_color, shapeColor))}" stroke-width="${border}"/>`
-      : `<rect x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" rx="${radius}" fill="${fill?.fill ?? shapeColor}" stroke="${escAttr(safeColor(layer.border_color, shapeColor))}" stroke-width="${border}"/>`;
-    const label = layer.content && layer.layer_type !== 'gradient'
-      ? `<text x="${cx}" y="${cy}" text-anchor="middle" dominant-baseline="central" fill="#0B0F10" font-size="${Math.max(12, layer.height * 0.42)}" font-weight="700">${escText(layer.content)}</text>`
+    const strokeColor = escAttr(safeColor(layer.border_color, shapeColor));
+    const r = Math.min(layer.width, layer.height) / 2;
+    let geometry;
+    if (shape.kind === 'circle') geometry = `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${shapeColor}" stroke="${strokeColor}" stroke-width="${border}"/>`;
+    else if (shape.kind === 'ellipse') geometry = `<ellipse cx="${cx}" cy="${cy}" rx="${layer.width / 2}" ry="${layer.height / 2}" fill="${shapeColor}" stroke="${strokeColor}" stroke-width="${border}"/>`;
+    else if (shape.kind === 'ring') {
+      const w = border > 0 ? border : Math.max(2, r * 0.12);
+      geometry = `<circle cx="${cx}" cy="${cy}" r="${Math.max(0, r - w / 2)}" fill="none" stroke="${escAttr(safeColor(layer.border_color ?? layer.background_color ?? layer.color, '#15F5BA'))}" stroke-width="${w}"/>`;
+    } else if (shape.kind === 'line') {
+      const w = border > 0 ? border : Math.max(2, layer.height);
+      geometry = `<line x1="${layer.x}" y1="${cy}" x2="${layer.x + layer.width}" y2="${cy}" stroke="${shapeColor}" stroke-width="${w}" stroke-linecap="round"/>`;
+    } else {
+      const radius = shape.kind === 'rectangle' ? finite(layer.border_radius, 0, `${layer.id}.border_radius`, { min: 0, max: 10000 })
+        : shape.kind === 'pill' ? Math.min(layer.width, layer.height) / 2
+          : finite(layer.border_radius, 8, `${layer.id}.border_radius`, { min: 0, max: 10000 });
+      geometry = `<rect x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" rx="${radius}" fill="${shapeColor}" stroke="${strokeColor}" stroke-width="${border}"/>`;
+    }
+    const label = shape.label
+      ? `<text x="${cx}" y="${cy}" text-anchor="middle" dominant-baseline="central" fill="${escAttr(safeColor(layer.component_data?.label_color ?? layer.border_color, '#0B0F10'))}" font-size="${Math.max(12, layer.height * 0.42)}" font-weight="700">${escText(shape.label)}</text>`
       : '';
-    body = `${rect}${label}`;
+    body = `<g data-shape-kind="${shape.kind}" role="img" aria-label="${escAttr(layer.component_data?.aria_label ?? layer.name)}">${geometry}${label}</g>`;
   } else if (layer.layer_type === 'image' || layer.layer_type === 'screenshot') {
     body = `<image x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" href="${escAttr(dataUrl)}" preserveAspectRatio="xMidYMid slice" data-motion-image="${escAttr(layer.asset_id)}" data-motion-alt="${escAttr(layer.name)}"/>`;
   } else if (layer.layer_type === 'svg') {
@@ -529,7 +593,7 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
       const viewBox = safeSvg.match(/<svg\b[^>]*\bviewBox=["']([^"']+)["']/i)?.[1];
       if (!viewBox) fail('INVALID_SVG', `O SVG inline do layer ${layer.id} precisa ter viewBox.`);
       const inner = safeSvg.replace(/^.*?<svg\b[^>]*>/is, '').replace(/<\/svg>\s*$/i, '');
-      body = `<svg x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" viewBox="${escAttr(viewBox)}" preserveAspectRatio="xMidYMid meet" data-inline-svg="${escAttr(layer.id)}">${inner}</svg>`;
+      body = `<svg x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" viewBox="${escAttr(viewBox)}" preserveAspectRatio="xMidYMid meet" data-inline-svg="${escAttr(layer.id)}"${rootPresentationAttrs(safeSvg)}>${inner}</svg>`;
     }
   } else if (layer.layer_type === 'chart') {
     body = buildChart(layer);
@@ -547,7 +611,7 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
     catch (error) { fail('INVALID_ICON', `O MOTION Core produziu um SVG de ícone inseguro: ${error.message}`); }
     const viewBox = iconSvg.match(/<svg\b[^>]*\bviewBox=["']([^"']+)["']/i)?.[1];
     const inner = iconSvg.replace(/^.*?<svg\b[^>]*>/is, '').replace(/<\/svg>\s*$/i, '');
-    body = `<svg x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" viewBox="${escAttr(viewBox)}" preserveAspectRatio="xMidYMid meet">${inner}</svg>`;
+    body = `<svg x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" viewBox="${escAttr(viewBox)}" preserveAspectRatio="xMidYMid meet" data-motion-icon="${escAttr(iconSpec)}" data-icon-color="${escAttr(safeColor(layer.color, '#15F5BA'))}"${rootPresentationAttrs(iconSvg)}>${inner}</svg>`;
     manifest.icons.push(core.iconProvenance(pack, name));
   }
 
@@ -627,61 +691,95 @@ export function motionTimelineRuntime(svg, spec, easings) {
   const win = (t, start, dur) => (dur > 0 ? clamp01((t - start) / dur) : t >= start ? 1 : 0);
   const about = (cx, cy, s, r) => `translate(${r4(cx)} ${r4(cy)}) rotate(${r4(r)}) scale(${r4(s)}) translate(${r4(-cx)} ${r4(-cy)})`;
 
-  // ---- kinetic typography: lay out tokens (words/chars/lines) with real font metrics, wrapped
-  // to the layer width, before the first frame. Deterministic for a given engine + font.
+  // ---- text layout (all text layers): measured with the effective font, wrapped to the layer
+  // width, scaled down only when a word or the block does not fit the box (never below 55%),
+  // vertically centred in the box. Kinetic layers get one token per word/char/line. The applied
+  // scale is recorded in data-fit-scale so the critic can report it. Deterministic per engine/font.
   const textRuns = [];
-  for (const text of spec.texts) {
-    const source = svg.querySelector(`[data-motion-text-layer="${text.layerId}"]`);
-    if (!source) throw new Error(`MOTION timeline: texto ${text.layerId} não encontrado`);
+  const layoutBlock = (source, box) => {
     const parent = source.parentNode;
-    const size = Number(source.getAttribute('font-size'));
-    const anchor = source.getAttribute('text-anchor') || 'start';
-    const content = source.textContent || '';
+    const baseSize = Number(source.getAttribute('font-size'));
+    const content = source.getAttribute('data-text') ?? source.textContent ?? '';
     const probe = document.createElementNS(NS, 'text');
-    for (const a of ['font-size', 'font-family', 'font-weight']) probe.setAttribute(a, source.getAttribute(a));
+    for (const a of ['font-family', 'font-weight']) probe.setAttribute(a, source.getAttribute(a));
     probe.setAttribute('visibility', 'hidden');
     parent.appendChild(probe);
-    const measure = (str) => { probe.textContent = str; return probe.getComputedTextLength(); };
-    const space = measure('a a') - measure('aa');
+    const measureAt = (str, size) => { probe.setAttribute('font-size', String(size)); probe.textContent = str; return probe.getComputedTextLength(); };
     const words = content.split(/\s+/).filter(Boolean);
-    const lines = [];
-    let line = [], lineW = 0;
-    for (const w of words) {
-      const ww = measure(w);
-      if (line.length && lineW + space + ww > text.wrapWidth) { lines.push({ words: line, width: lineW }); line = []; lineW = 0; }
-      lineW += (line.length ? space : 0) + ww;
-      line.push({ text: w, width: ww });
+    const wrap = (size) => {
+      const space = measureAt('a a', size) - measureAt('aa', size);
+      const lines = []; let line = [], w = 0, widest = 0;
+      for (const word of words) {
+        const ww = measureAt(word, size); widest = Math.max(widest, ww);
+        if (line.length && w + space + ww > box.w) { lines.push({ words: line, width: w }); line = []; w = 0; }
+        w += (line.length ? space : 0) + ww; line.push({ text: word, width: ww });
+      }
+      if (line.length) lines.push({ words: line, width: w });
+      return { lines, widest, space, height: lines.length * size * 1.15 };
+    };
+    let scale = 1, laid = wrap(baseSize);
+    while (scale > 0.55 && (laid.widest > box.w * 1.001 || laid.height > box.h * 1.001)) {
+      scale = Math.max(0.55, scale - 0.05);
+      laid = wrap(baseSize * scale);
     }
-    if (line.length) lines.push({ words: line, width: lineW });
+    parent.removeChild(probe);
+    const size = baseSize * scale;
     const lineHeight = size * 1.15;
+    const top = box.y + Math.max(0, (box.h - laid.lines.length * lineHeight) / 2);
+    source.setAttribute('data-fit-scale', String(r4(scale)));
+    source.setAttribute('data-lines', String(laid.lines.length));
+    return { ...laid, size, lineHeight, top, anchor: source.getAttribute('text-anchor') || 'start', measureAt };
+  };
+  const lineX = (anchor, box, width) => (anchor === 'middle' ? box.x + (box.w - width) / 2 : anchor === 'end' ? box.x + box.w - width : box.x);
+
+  for (const block of spec.blocks) {
+    const source = svg.querySelector(`[data-motion-text-layer="${block.layerId}"]`);
+    if (!source) throw new Error(`MOTION timeline: texto ${block.layerId} não encontrado`);
+    const kinetic = spec.texts.find((t) => t.layerId === block.layerId);
+    const L = layoutBlock(source, block);
+    if (!kinetic) {
+      source.textContent = '';
+      source.setAttribute('font-size', String(r4(L.size)));
+      source.setAttribute('text-anchor', 'start');
+      L.lines.forEach((ln, li) => {
+        const t = document.createElementNS(NS, 'tspan');
+        t.setAttribute('x', r4(lineX(L.anchor, block, ln.width)));
+        t.setAttribute('y', r4(L.top + li * L.lineHeight));
+        t.textContent = ln.words.map((w) => w.text).join(' ');
+        source.appendChild(t);
+      });
+      continue;
+    }
     const tokens = [];
-    lines.forEach((ln, li) => {
-      let x = anchor === 'middle' ? text.boxX + (text.boxW - ln.width) / 2 : anchor === 'end' ? text.boxX + text.boxW - ln.width : text.boxX;
-      const y = text.boxY + li * lineHeight;
+    L.lines.forEach((ln, li) => {
+      let x = lineX(L.anchor, block, ln.width);
+      const y = L.top + li * L.lineHeight;
       ln.words.forEach((w, wi) => {
-        if (text.mode === 'chars') {
+        if (kinetic.mode === 'chars') {
           let cx = x;
-          for (const ch of w.text) { const cw = measure(ch); tokens.push({ str: ch, x: cx, y, w: cw, line: li }); cx += cw; }
+          for (const ch of w.text) { const cw = L.measureAt(ch, L.size); tokens.push({ str: ch, x: cx, y, w: cw, line: li }); cx += cw; }
         } else {
-          tokens.push({ str: w.text, x, y, w: w.width, line: li });
+          tokens.push({ str: w.text, x, y, w: w.width * (L.size / L.size), line: li });
         }
-        x += w.width + (wi < ln.words.length - 1 ? space : 0);
+        x += w.width + (wi < ln.words.length - 1 ? L.space : 0);
       });
     });
-    parent.removeChild(probe);
     source.setAttribute('visibility', 'hidden');
     source.setAttribute('data-motion-text-source', 'replaced');
+    const parent = source.parentNode;
     const nodes = tokens.map((tk, k) => {
       const el = document.createElementNS(NS, 'text');
-      for (const a of ['font-size', 'font-family', 'font-weight', 'fill']) el.setAttribute(a, source.getAttribute(a));
+      for (const a of ['font-family', 'font-weight', 'fill']) el.setAttribute(a, source.getAttribute(a));
+      el.setAttribute('font-size', String(r4(L.size)));
       el.setAttribute('x', r4(tk.x)); el.setAttribute('y', r4(tk.y));
       el.setAttribute('dominant-baseline', 'hanging');
       el.setAttribute('data-motion-token', String(k));
+      el.setAttribute('data-token-of', kinetic.layerId);
       el.textContent = tk.str;
       parent.appendChild(el);
       return { el, tk };
     });
-    textRuns.push({ ...text, nodes, size, lineCount: lines.length });
+    textRuns.push({ ...kinetic, nodes, size: L.size, lineCount: L.lines.length });
   }
 
   function seekTexts(t) {
@@ -830,7 +928,7 @@ export async function compositionToMotionHtml(input, options = {}) {
     dimensions: { width: composition.width, height: composition.height, fps: composition.fps, duration_sec: composition.duration },
     layerIds: [], assets: [], components: [], icons: [], timeline: [], diagnostics: [], realized: [],
   };
-  const runtimeSpec = { width: composition.width, height: composition.height, tracks: [], exits: [], texts: [], scenes: [] };
+  const runtimeSpec = { width: composition.width, height: composition.height, tracks: [], exits: [], texts: [], blocks: [], scenes: [] };
   const componentFrames = [];
   const defs = [];
   const sceneMarkup = [];
