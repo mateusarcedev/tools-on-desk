@@ -10,6 +10,7 @@ pub mod image_engine;
 pub mod managed_archive;
 pub mod media_engine;
 pub mod motion;
+pub mod motion_authored;
 pub mod motion_director;
 pub mod motion_fidelity;
 pub mod motion_node;

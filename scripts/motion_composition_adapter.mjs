@@ -278,7 +278,7 @@ const safeId = (value, fallback) => {
 };
 const xmlTag = (name, attrs, body = '') => `<${name}${Object.entries(attrs).filter(([, value]) => value !== undefined && value !== null).map(([key, value]) => ` ${key}="${escAttr(value)}"`).join('')}>${body}</${name}>`;
 
-async function loadCore(coreRoot) {
+export async function loadCore(coreRoot) {
   if (!coreRoot) fail('MOTION_CORE_REQUIRED', 'Informe o diretório gerenciado do @technomanceer/motion-core 1.1.1.');
   const entry = path.resolve(coreRoot, 'node_modules/@technomanceer/motion-core/index.js');
   let packageJson;
@@ -371,7 +371,7 @@ function normalizeComposition(input) {
   };
 }
 
-async function resolveApprovedAsset(layer, options, core, manifest) {
+export async function resolveApprovedAsset(layer, options, core, manifest) {
   const id = String(layer.asset_id ?? '');
   const asset = (options.assets ?? []).find((candidate) =>
     (id && String(candidate.id) === id) || (!id && candidate.file_path && layer.content && path.resolve(String(candidate.file_path)) === path.resolve(layer.content)));
@@ -900,7 +900,7 @@ export function motionTimelineRuntime(svg, spec, easings) {
 // through an import map. A preview inside the app webview has no such server, so `preview: true`
 // embeds the very same module sources (frame.js, svg-motion.js) instead. Behaviour is identical:
 // only how the modules are resolved changes (verified by tests/motion_preview_parity.test.mjs).
-async function inlineCoreModule(coreRoot, relativePath, namespace, names) {
+export async function inlineCoreModule(coreRoot, relativePath, namespace, names) {
   const file = path.resolve(coreRoot, 'node_modules/@technomanceer/motion-core', relativePath);
   let source;
   try { source = await readFile(file, 'utf8'); }

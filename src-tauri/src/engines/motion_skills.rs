@@ -92,6 +92,22 @@ pub fn director_guidance_from(root: &Path) -> Option<SkillGuidance> {
     })
 }
 
+/// Whole verified Skill text (truncated), for producer prompts.
+pub fn skill_guidance_from(root: &Path, name: &str, max_chars: usize) -> Option<SkillGuidance> {
+    let (text, version, sha256) = load_verified(root, name)?;
+    let excerpt: String = text.chars().take(max_chars).collect();
+    Some(SkillGuidance {
+        name: name.into(),
+        version,
+        sha256,
+        excerpt,
+    })
+}
+
+pub fn skill_guidance(name: &str, max_chars: usize) -> Option<SkillGuidance> {
+    skill_guidance_from(&skills_root(), name, max_chars)
+}
+
 pub fn director_guidance() -> Option<SkillGuidance> {
     director_guidance_from(&skills_root())
 }

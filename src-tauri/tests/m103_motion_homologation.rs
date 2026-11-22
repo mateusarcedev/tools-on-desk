@@ -106,6 +106,7 @@ async fn render_source_file(
         output_filename: output_filename.into(),
         format: "mp4".into(),
         quality: "high".into(),
+        authored_json: None,
     };
     let export_dir = repo
         .join("exports/mission_10_3/homologation")

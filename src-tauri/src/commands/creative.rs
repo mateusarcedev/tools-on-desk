@@ -489,6 +489,15 @@ pub async fn validate_motion_composition(
     MotionStudioManager::validate_composition(&options, &db).await
 }
 
+/// Deterministic critic + bounded safe repairs (proposed composition is returned, not saved).
+#[tauri::command]
+pub async fn critique_motion_composition(
+    db: State<'_, Db>,
+    options: RenderMotionOptions,
+) -> Result<serde_json::Value, AppError> {
+    MotionStudioManager::critique_composition(&options, &db).await
+}
+
 #[tauri::command]
 pub fn export_remotion_project(composition_json: String) -> Result<String, AppError> {
     let composition: MotionComposition = serde_json::from_str(&composition_json)
@@ -1195,5 +1204,107 @@ pub fn motion_studio_skill_status() -> Result<MotionSkillStatus, AppError> {
         package: guidance
             .as_ref()
             .map(|_| format!("{}@1.1.1", crate::engines::motion_skills::SKILLS_PACKAGE)),
+    })
+}
+
+/// Runs the producer agent for an authored composition. Consumes the user's agent quota; the UI
+/// only calls it after an explicit confirmation. The returned package is NOT executed here.
+#[tauri::command]
+pub async fn generate_authored_composition(
+    db: State<'_, Db>,
+    briefing: MotionBriefing,
+    agent_id: String,
+    producer_skill: Option<String>,
+    run_id: Option<String>,
+) -> Result<crate::engines::motion_authored::AuthoredGeneration, AppError> {
+    let approved = approved_motion_assets(&db)?;
+    let producer = producer_skill.unwrap_or_else(|| {
+        crate::engines::motion_authored::default_producer_for(
+            &briefing.project_type,
+            &briefing.aspect_ratio,
+        )
+        .to_string()
+    });
+    crate::engines::motion_authored::generate(
+        &briefing,
+        &agent_id,
+        &producer,
+        &approved,
+        run_id.as_deref(),
+    )
+    .await
+}
+
+#[derive(serde::Serialize)]
+pub struct ProducerSkillInfo {
+    pub name: String,
+    pub available: bool,
+    pub version: Option<String>,
+    pub sha256: Option<String>,
+}
+
+/// Producer Skills of the managed MOTION Studio package (hash-verified).
+#[tauri::command]
+pub fn list_producer_skills() -> Result<Vec<ProducerSkillInfo>, AppError> {
+    Ok(crate::engines::motion_authored::PRODUCER_SKILLS
+        .iter()
+        .map(|name| {
+            let g = crate::engines::motion_skills::skill_guidance(name, 1);
+            ProducerSkillInfo {
+                name: (*name).into(),
+                available: g.is_some(),
+                version: g.as_ref().map(|g| g.version.clone()),
+                sha256: g.map(|g| g.sha256),
+            }
+        })
+        .collect())
+}
+
+#[derive(serde::Serialize)]
+pub struct AuthoredExample {
+    pub package: serde_json::Value,
+    pub asset_id: String,
+    pub briefing: String,
+}
+
+/// Loads the fictional homologation example and registers its procedural image as an approved
+/// asset (only when missing). Lets the authored path be tested without spending agent quota.
+#[tauri::command]
+pub fn load_authored_example(db: State<'_, Db>) -> Result<AuthoredExample, AppError> {
+    use crate::engines::motion_authored::{
+        EXAMPLE_ASSET_ID, EXAMPLE_PACKAGE, render_example_asset,
+    };
+    let package: serde_json::Value = serde_json::from_str(EXAMPLE_PACKAGE)
+        .map_err(|e| AppError::Internal(format!("Exemplo autoral inválido: {e}")))?;
+    let existing = db.list_creative_assets(None)?;
+    let present = existing
+        .iter()
+        .any(|a| a.id == EXAMPLE_ASSET_ID && std::path::Path::new(&a.file_path).is_file());
+    if !present {
+        let dir = crate::platform::PathManager::assets_dir();
+        std::fs::create_dir_all(&dir)?;
+        let path = dir.join("exemplo-lua-telescopio.png");
+        render_example_asset(&path)?;
+        if existing.iter().any(|a| a.id == EXAMPLE_ASSET_ID) {
+            db.delete_creative_asset(EXAMPLE_ASSET_ID)?;
+        }
+        db.insert_creative_asset(&CreativeAsset {
+            id: EXAMPLE_ASSET_ID.into(),
+            project_id: None,
+            name: "exemplo-lua-telescopio.png".into(),
+            asset_type: "image".into(),
+            file_path: path.to_string_lossy().to_string(),
+            file_size_bytes: std::fs::metadata(&path)?.len(),
+            width: Some(640),
+            height: Some(640),
+            duration_sec: None,
+            mime_type: Some("image/png".into()),
+            created_at: chrono::Utc::now().to_rfc3339(),
+        })?;
+    }
+    Ok(AuthoredExample {
+        package,
+        asset_id: EXAMPLE_ASSET_ID.into(),
+        briefing: "Dados de teste (organização fictícia): Observatório Lumen. Evento: Noite das Estrelas. Quando: sábado, 20h. Onde: Praça Central. Entrada gratuita. Chamada: Traga sua família.".into(),
     })
 }

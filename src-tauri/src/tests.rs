@@ -1015,6 +1015,7 @@ mod tests {
             output_filename: "motion_test.mp4".into(),
             format: "mp4".into(),
             quality: "standard".into(),
+            authored_json: None,
         };
 
         let cancel_token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1629,6 +1630,7 @@ mod tests {
             output_filename: "motion_with_image.mp4".into(),
             format: "mp4".into(),
             quality: "standard".into(),
+            authored_json: None,
         };
 
         let cancel_token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -1973,6 +1975,7 @@ mod tests {
             output_filename: "preview.mp4".into(),
             format: "mp4".into(),
             quality: "standard".into(),
+            authored_json: None,
         };
         // A broken composition is rejected before anything else runs.
         let mut broken = options.clone();

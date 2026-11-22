@@ -68,6 +68,7 @@ async fn test_single_real_asset() {
             output_filename: "asset_test_simple.mp4".to_string(),
             format: "mp4".to_string(),
             quality: "high".to_string(),
+            authored_json: None,
         },
         Path::new("/tmp/asset_test_export2"),
         cancel_token,

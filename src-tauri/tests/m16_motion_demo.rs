@@ -385,6 +385,7 @@ async fn motion_design_demo_through_the_real_pipeline() {
         output_filename: "cafe-aurora-demo.mp4".into(),
         format: "mp4".into(),
         quality: "high".into(),
+        authored_json: None,
     };
 
     // 3. Preview page (same adapter as export): realised features are in the page.

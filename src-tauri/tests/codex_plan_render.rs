@@ -83,6 +83,7 @@ async fn test_codex_promotional_video() -> Result<(), Box<dyn std::error::Error>
         output_filename: "toolsondesk_promo_20s.mp4".to_string(),
         format: "mp4".to_string(),
         quality: "high".to_string(),
+        authored_json: None,
     };
 
     let output_mp4 = WebRenderer::render_to_mp4(&render_opts, export_dir, cancel_token, |p| {

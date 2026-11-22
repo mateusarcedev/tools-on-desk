@@ -87,6 +87,7 @@ async fn test_state_machine_educational_video() {
             output_filename: "state_machine_tutorial.mp4".to_string(),
             format: "mp4".to_string(),
             quality: "high".to_string(),
+            authored_json: None,
         },
         export_dir,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

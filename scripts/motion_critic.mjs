@@ -11,10 +11,39 @@
 // user's approval. Nothing is removed to hide a problem.
 
 import { createRequire } from 'node:module';
+import { inflateSync } from 'node:zlib';
 import path from 'node:path';
 import { compositionToMotionHtml, geometryWord } from './motion_composition_adapter.mjs';
 
 export const MAX_ROUNDS = 2;
+
+/** Minimal 8-bit RGB/RGBA PNG decoder (screenshots of the critic page). */
+export function decodePng(buffer) {
+  let offset = 8, width = 0, height = 0, channels = 0; const idat = [];
+  while (offset < buffer.length) {
+    const length = buffer.readUInt32BE(offset); const type = buffer.toString('ascii', offset + 4, offset + 8);
+    const data = buffer.subarray(offset + 8, offset + 8 + length);
+    if (type === 'IHDR') { width = data.readUInt32BE(0); height = data.readUInt32BE(4); channels = ({ 2: 3, 6: 4 })[data[9]]; }
+    else if (type === 'IDAT') idat.push(data);
+    offset += length + 12;
+  }
+  if (!channels) throw new Error('PNG não suportado pelo crítico');
+  const raw = inflateSync(Buffer.concat(idat)); const stride = width * channels;
+  const out = Buffer.alloc(width * height * 4); let prev = Buffer.alloc(stride);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)]; const line = Buffer.from(raw.subarray(y * (stride + 1) + 1, (y + 1) * (stride + 1)));
+    for (let i = 0; i < stride; i++) {
+      const a = i >= channels ? line[i - channels] : 0, b = prev[i], c = i >= channels ? prev[i - channels] : 0;
+      let add = 0;
+      if (filter === 1) add = a; else if (filter === 2) add = b; else if (filter === 3) add = (a + b) >> 1;
+      else if (filter === 4) { const p = a + b - c, pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c); add = pa <= pb && pa <= pc ? a : pb <= pc ? b : c; }
+      line[i] = (line[i] + add) & 255;
+    }
+    for (let x = 0; x < width; x++) { const s0 = x * channels, d = (y * width + x) * 4; out[d] = line[s0]; out[d + 1] = line[s0 + 1]; out[d + 2] = line[s0 + 2]; out[d + 3] = channels === 4 ? line[s0 + 3] : 255; }
+    prev = line;
+  }
+  return { width, height, data: out };
+}
 export const DEFAULT_SAFE_AREA = { x: 0.06, y: 0.06 };
 
 export function safeAreaFor(composition, override) {
@@ -325,7 +354,7 @@ export async function critiqueComposition(composition, options = {}) {
     await page.setContent(html, { waitUntil: 'load' });
     await page.evaluate(async () => { await window.__MOTION_READY__; });
     issues.push(...await browserCritique(page, composition, options));
-    if (options.decodePng) issues.push(...await iconContrastCritique(page, composition, options.decodePng));
+    issues.push(...await iconContrastCritique(page, composition, options.decodePng ?? decodePng));
     await page.close();
   } finally {
     if (!options.browserInstance) await browser.close();

@@ -220,6 +220,7 @@ async fn test_manual_plan_with_asset() {
             output_filename: "manual_asset.mp4".to_string(),
             format: "mp4".to_string(),
             quality: "high".to_string(),
+            authored_json: None,
         },
         std::path::Path::new("/tmp/manual_asset_export"),
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),

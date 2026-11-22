@@ -48,6 +48,7 @@ fn options(composition_json: String) -> RenderMotionOptions {
         output_filename: "grade-svg.mp4".into(),
         format: "mp4".into(),
         quality: "standard".into(),
+        authored_json: None,
     }
 }
 

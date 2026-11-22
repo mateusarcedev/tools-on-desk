@@ -24,6 +24,8 @@ const MOTION_VERSION: &str = "1.1.1";
 const ADAPTER_MODULE: &str = include_str!("../../../scripts/motion_composition_adapter.mjs");
 const FRAME_CONTRACT: &str = include_str!("../../../scripts/motion_frame_contract.mjs");
 const ADAPTER_CLI: &str = include_str!("../../../scripts/motion_adapter_cli.mjs");
+const CRITIC_MODULE: &str = include_str!("../../../scripts/motion_critic.mjs");
+const AUTHORED_MODULE: &str = include_str!("../../../scripts/motion_authored.mjs");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct ExecutedCommand {
@@ -564,6 +566,7 @@ impl MotionStudioManager {
         let adapter_input_path = run_dir.join("adapter-input.json");
         let asset_roots = vec![assets_dir.to_string_lossy().to_string()];
         let adapter_input = serde_json::json!({ "source": render_source.clone(), "assets": render_source.assets.clone(), "asset_roots": asset_roots });
+        let adapter_input = Self::with_authored(adapter_input, options)?;
         Self::write_new_file(&adapter_input_path, &Self::serialize_json(&adapter_input)?)?;
         let composition_html = run_dir.join("composition.html");
         let adapter_manifest = run_dir.join("adapter-manifest.json");
@@ -1414,6 +1417,7 @@ impl MotionStudioManager {
                 "assets": render_source.assets.clone(),
                 "asset_roots": [assets_dir.to_string_lossy()],
             });
+            let adapter_input = Self::with_authored(adapter_input, options)?;
             Self::write_new_file(&input_path, &Self::serialize_json(&adapter_input)?)?;
             let args = vec![
                 adapter_dir.join("motion_adapter_cli.mjs").into_os_string(),
@@ -1463,6 +1467,101 @@ impl MotionStudioManager {
         .await;
         let _ = fs::remove_dir_all(&work_dir);
         result
+    }
+
+    /// Deterministic critic (geometry, legibility, timing, icons) in the managed Chromium plus the
+    /// bounded safe repairs. Returns the adapter JSON as is: `{status, issues, applied,
+    /// composition, note}`. It is not an aesthetic score.
+    pub async fn critique_composition(
+        options: &RenderMotionOptions,
+        db: &Db,
+    ) -> AppResult<serde_json::Value> {
+        let composition = Self::validate_options(options)?;
+        if !DependencyManager::is_motion_studio_installed() {
+            return Err(AppError::Dependency(
+                "[MOTION_RUNTIME_UNAVAILABLE] O Motion Studio ainda não foi preparado. Abra o Setup e use \"Preparar Motion Studio\".".into(),
+            ));
+        }
+        let runtime_dir = crate::platform::PathManager::motion_runtime_dir();
+        let browser_dir = crate::platform::PathManager::motion_browser_dir();
+        let node = DependencyManager::motion_node_binary()?;
+        let project_id = options
+            .project_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or("local-motion-project");
+        if !Self::valid_project_id(project_id) {
+            return Err(AppError::InvalidInput(
+                "ID do projeto MOTION inválido.".into(),
+            ));
+        }
+        let root = crate::platform::PathManager::cache_dir().join("motion-critic");
+        fs::create_dir_all(&root)?;
+        let work_dir = root.join(Uuid::new_v4().to_string());
+        let assets_dir = work_dir.join("assets");
+        fs::create_dir_all(&assets_dir)?;
+        let result = async {
+            let source = Self::load_project_source(options, &composition, project_id, db).await?;
+            let mut render_source = source.clone();
+            let registered = db.list_creative_assets(None)?;
+            Self::copy_approved_assets(&composition, &mut render_source, &registered, &assets_dir)
+                .await?;
+            let adapter_dir = runtime_dir.join(".toolsondesk-adapter");
+            Self::write_adapter_runtime(&adapter_dir)?;
+            let input_path = work_dir.join("critic-input.json");
+            let adapter_input = serde_json::json!({
+                "source": render_source.clone(),
+                "assets": render_source.assets.clone(),
+                "asset_roots": [assets_dir.to_string_lossy()],
+            });
+            let adapter_input = Self::with_authored(adapter_input, options)?;
+            Self::write_new_file(&input_path, &Self::serialize_json(&adapter_input)?)?;
+            let args = vec![
+                adapter_dir.join("motion_adapter_cli.mjs").into_os_string(),
+                "critique".into(),
+                runtime_dir.as_os_str().to_owned(),
+                input_path.as_os_str().to_owned(),
+            ];
+            let output = Self::run_process(
+                &node,
+                &args,
+                &runtime_dir,
+                Some(&browser_dir),
+                None,
+                &Arc::new(AtomicBool::new(false)),
+                "critique",
+                |_| {},
+            )
+            .await?;
+            output
+                .stdout
+                .iter()
+                .rev()
+                .find_map(|line| serde_json::from_str::<serde_json::Value>(line.trim()).ok())
+                .ok_or_else(|| {
+                    AppError::Creative("[CRITIC_ERROR] O crítico não retornou resultado.".into())
+                })
+        }
+        .await;
+        let _ = fs::remove_dir_all(&work_dir);
+        result
+    }
+
+    /// Adds the authored package (if any) to the adapter input; every adapter action (preview,
+    /// validate, critique, composition) then builds the page from it instead of the Scene Graph.
+    fn with_authored(
+        mut input: serde_json::Value,
+        options: &RenderMotionOptions,
+    ) -> AppResult<serde_json::Value> {
+        if let Some(raw) = options.authored_json.as_deref() {
+            let package: serde_json::Value = serde_json::from_str(raw).map_err(|error| {
+                AppError::InvalidInput(format!(
+                    "[AUTHORED_INVALID] Pacote autoral não é JSON válido: {error}"
+                ))
+            })?;
+            input["authored"] = package;
+        }
+        Ok(input)
     }
 
     /// The preview page is silent; the audio mix (volume/loop) only exists in the exported MP4.
@@ -1521,6 +1620,7 @@ impl MotionStudioManager {
                 "assets": render_source.assets.clone(),
                 "asset_roots": [assets_dir.to_string_lossy()],
             });
+            let adapter_input = Self::with_authored(adapter_input, options)?;
             Self::write_new_file(&input_path, &Self::serialize_json(&adapter_input)?)?;
             let args = vec![
                 adapter_dir.join("motion_adapter_cli.mjs").into_os_string(),
@@ -1607,6 +1707,8 @@ impl MotionStudioManager {
             FRAME_CONTRACT,
         )?;
         fs::write(adapter_dir.join("motion_adapter_cli.mjs"), ADAPTER_CLI)?;
+        fs::write(adapter_dir.join("motion_critic.mjs"), CRITIC_MODULE)?;
+        fs::write(adapter_dir.join("motion_authored.mjs"), AUTHORED_MODULE)?;
         Ok(())
     }
 
@@ -2667,6 +2769,7 @@ mod tests {
             output_filename: "a.mp4".into(),
             format: "mp4".into(),
             quality: "standard".into(),
+            authored_json: None,
         }
         };
         assert!(MotionStudioManager::validate_options(&make(0.8, true)).is_ok());

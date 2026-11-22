@@ -81,6 +81,7 @@ async fn renders_two_seconds_through_motion_cli_and_preserves_editable_sources()
         output_filename,
         format: "mp4".into(),
         quality: "high".into(),
+        authored_json: None,
     };
     let progress = Arc::new(Mutex::new(Vec::new()));
     let progress_out = progress.clone();

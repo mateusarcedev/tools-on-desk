@@ -525,6 +525,11 @@ pub struct RenderMotionOptions {
     pub output_filename: String,
     pub format: String,  // "mp4", "webm", "png_sequence"
     pub quality: String, // "standard", "high", "ultra"
+    /// Authored composition package (producer agent output, `toolsondesk-authored@1`). When set,
+    /// `composition_json` only carries dimensions/duration and the page is built from the package
+    /// (validated, CSP-locked) instead of the Scene Graph.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -252,6 +252,7 @@ async fn test_big_o_educational_video() {
         output_filename: output_filename.clone(),
         format: "mp4".to_string(),
         quality: "high".to_string(),
+        authored_json: None,
     };
 
     let cancel_token = Arc::new(AtomicBool::new(false));

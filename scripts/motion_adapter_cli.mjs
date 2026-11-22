@@ -1,6 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { compositionToMotionHtml, validateComposition } from './motion_composition_adapter.mjs';
+import { buildAuthoredHtml, validateAuthoredPackage, checkAuthoredInBrowser } from './motion_authored.mjs';
 
 const [action, runtimeRoot, inputPath, outputPath, manifestPath, assetRootPath] = process.argv.slice(2);
 
@@ -15,6 +16,15 @@ if (action === 'composition') {
     input = JSON.parse(await readFile(inputPath, 'utf8'));
     source = input.source ?? input;
     composition = source.scene_graph ?? source.composition ?? source;
+    if (input.authored) {
+      // Authored package: validated + CSP-locked page instead of the Scene Graph adapter.
+      ({ html, manifest } = await buildAuthoredHtml(input.authored, { coreRoot: runtimeRoot, assetRoots: input.asset_roots, assets: input.assets ?? source.assets ?? [] }));
+      manifest.layerIds = [];
+      await writeFile(outputPath, html, { encoding: 'utf8', flag: 'wx' });
+      await writeFile(manifestPath, JSON.stringify(manifest, null, 2), { encoding: 'utf8', flag: 'wx' });
+      process.stdout.write(JSON.stringify({ status: 'PASS', html: path.resolve(outputPath), manifest: path.resolve(manifestPath), layers: 0, authored: true }) + '\n');
+      process.exit(0);
+    }
     // Same validation as the `validate` action: report every problem, first one as [CODE].
     const report = await validateComposition(composition, {
       coreRoot: runtimeRoot,
@@ -53,6 +63,12 @@ if (action === 'preview') {
     const input = JSON.parse(await readFile(inputPath, 'utf8'));
     const source = input.source ?? input;
     const composition = source.scene_graph ?? source.composition ?? source;
+    if (input.authored) {
+      const built = await buildAuthoredHtml(input.authored, { coreRoot: runtimeRoot, preview: true, assetRoots: input.asset_roots, assets: input.assets ?? source.assets ?? [] });
+      await writeFile(outputPath, built.html, 'utf8');
+      process.stdout.write(JSON.stringify({ status: 'PASS', html: path.resolve(outputPath), layers: 0, components: [], diagnostics: [{ kind: 'authored', message: `Composição autoral (${built.manifest.producer_skill ?? 'produtor'}): pacote validado, executado sob CSP sem rede.` }], dimensions: built.manifest.dimensions }) + '\n');
+      process.exit(0);
+    }
     const { html, manifest } = await compositionToMotionHtml(composition, {
       coreRoot: runtimeRoot,
       preview: true,
@@ -82,6 +98,31 @@ if (action === 'preview') {
   process.exit(0);
 }
 
+if (action === 'critique') {
+  // Deterministic critic + bounded safe repairs. Prints one JSON line and always exits 0.
+  if (!inputPath) throw new Error('critique requer source.json.');
+  let out;
+  try {
+    const { critiqueAndRepair } = await import('./motion_critic.mjs');
+    const input = JSON.parse(await readFile(inputPath, 'utf8'));
+    const source = input.source ?? input;
+    const composition = source.scene_graph ?? source.composition ?? source;
+    if (input.authored) {
+      const r = await checkAuthoredInBrowser(input.authored, { coreRoot: runtimeRoot, assetRoots: input.asset_roots, assets: input.assets ?? source.assets ?? [] });
+      process.stdout.write(JSON.stringify({ status: r.status, issues: r.issues.map((i) => ({ ...i, detail: i.message, severity: i.severity ?? 'error' })), applied: [], composition: null, note: r.note, authored: true, stage: r.stage }) + '\n');
+      process.exit(0);
+    }
+    const result = await critiqueAndRepair(composition, {
+      coreRoot: runtimeRoot, assetRoots: input.asset_roots, assets: input.assets ?? source.assets ?? [], safeArea: input.safe_area,
+    });
+    out = { status: result.report.status, issues: result.report.issues, applied: result.applied, composition: result.composition, note: result.report.note };
+  } catch (error) {
+    out = { status: 'ERROR', issues: [], applied: [], composition: null, error: `[${error?.code ?? 'CRITIC_ERROR'}] ${String(error?.message ?? error)}` };
+  }
+  process.stdout.write(JSON.stringify(out) + '\n');
+  process.exit(0);
+}
+
 if (action === 'validate') {
   // Pre-render validation: prints {"status": "PASS"|"FAIL", "issues": [...]} and always exits 0.
   if (!inputPath) throw new Error('validate requer source.json.');
@@ -89,9 +130,14 @@ if (action === 'validate') {
   try {
     const input = JSON.parse(await readFile(inputPath, 'utf8'));
     const source = input.source ?? input;
-    report = await validateComposition(source.scene_graph ?? source.composition ?? source, {
-      coreRoot: runtimeRoot, assetRoots: input.asset_roots, assets: input.assets ?? source.assets ?? [],
-    });
+    if (input.authored) {
+      const r = validateAuthoredPackage(input.authored, { assets: input.assets ?? source.assets ?? [] });
+      report = { status: r.status, issues: r.issues.map((i) => ({ code: i.code, message: i.message, scene_id: null, layer_id: null, recovery: [], field: i.field })) };
+    } else {
+      report = await validateComposition(source.scene_graph ?? source.composition ?? source, {
+        coreRoot: runtimeRoot, assetRoots: input.asset_roots, assets: input.assets ?? source.assets ?? [],
+      });
+    }
   } catch (error) {
     report = { status: 'FAIL', issues: [{ code: error?.code ?? 'ADAPTER_ERROR', message: String(error?.message ?? error), scene_id: null, layer_id: null, recovery: [] }] };
   }

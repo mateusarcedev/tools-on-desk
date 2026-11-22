@@ -56,6 +56,7 @@ fn options(project: &str, composition_json: String, filename: &str) -> RenderMot
         output_filename: filename.into(),
         format: "mp4".into(),
         quality: "high".into(),
+        authored_json: None,
     }
 }
 

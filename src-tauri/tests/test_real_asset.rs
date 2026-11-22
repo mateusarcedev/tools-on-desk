@@ -80,6 +80,7 @@ async fn test_real_asset_in_composition() {
             output_filename: "asset_test.mp4".to_string(),
             format: "mp4".to_string(),
             quality: "high".to_string(),
+            authored_json: None,
         },
         export_dir,
         cancel_token,

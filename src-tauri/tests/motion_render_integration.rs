@@ -54,6 +54,7 @@ async fn test_motion_render_full_video() {
             output_filename: "toolsondesk_promo.mp4".to_string(),
             format: "mp4".to_string(),
             quality: "high".to_string(),
+            authored_json: None,
         },
         export_dir,
         cancel_token,
