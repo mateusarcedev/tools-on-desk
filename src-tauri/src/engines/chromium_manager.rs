@@ -537,7 +537,17 @@ pub fn install_hint(distro: &DistroInfo, missing: &[String]) -> Option<String> {
 #[cfg(target_os = "linux")]
 pub async fn check_linux_libraries(executable: &Path) -> AppResult<LinuxDepsReport> {
     let distro = parse_os_release(&fs::read_to_string("/etc/os-release").unwrap_or_default());
-    let mut command = tokio::process::Command::new("ldd");
+    // Absolute path: `ldd` must be found even when the app is started with an empty PATH.
+    let ldd = ["/usr/bin/ldd", "/bin/ldd", "/usr/local/bin/ldd"]
+        .iter()
+        .map(Path::new)
+        .find(|candidate| candidate.is_file())
+        .ok_or_else(|| {
+            AppError::Dependency(
+                "Não foi possível verificar as bibliotecas do sistema: o utilitário ldd (pacote libc-bin) não foi encontrado.".into(),
+            )
+        })?;
+    let mut command = tokio::process::Command::new(ldd);
     command.arg(executable).stdin(std::process::Stdio::null());
     let output = tokio::time::timeout(Duration::from_secs(30), command.output())
         .await

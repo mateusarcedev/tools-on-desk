@@ -30,6 +30,14 @@ pub struct ExternalToolManager;
 
 impl ExternalToolManager {
     /// Locate an executable checking next to current binary, known WinGet/ProgramFiles paths, and PATH.
+    /// True when `TOOLSONDESK_MANAGED_TOOLS_ONLY` is `1`/`true`: only the app's own tools are used.
+    pub fn managed_tools_only() -> bool {
+        matches!(
+            env::var("TOOLSONDESK_MANAGED_TOOLS_ONLY").as_deref(),
+            Ok("1") | Ok("true") | Ok("TRUE")
+        )
+    }
+
     pub fn find_executable(binary_name: &str) -> Option<PathBuf> {
         let exe_name = if cfg!(windows) && !binary_name.ends_with(".exe") {
             format!("{}.exe", binary_name)
@@ -60,6 +68,12 @@ impl ExternalToolManager {
         let tod_bin = crate::platform::PathManager::binaries_dir().join(&exe_name);
         if tod_bin.is_file() {
             return Some(tod_bin);
+        }
+
+        // Managed-only mode (`TOOLSONDESK_MANAGED_TOOLS_ONLY=1`): never look at system locations or
+        // PATH. Used to prove that the app works with nothing but its own managed tools.
+        if Self::managed_tools_only() {
+            return None;
         }
 
         // 3. Check Windows specific directories (WinGet packages, links, AppData)
