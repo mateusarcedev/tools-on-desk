@@ -82,7 +82,10 @@ impl DependencyManager {
             "init".into(),
             "--profile=interactive".into(),
             "--agents=codex".into(),
-            "--strict".into(),
+            // No `--strict`: the installer's own doctor lists Python 3 and a PATH FFmpeg as
+            // "required" engines, which ToolsOnDesk does not use (its FFmpeg is managed and the
+            // video is assembled in Rust). The app validates what it really needs in
+            // `motion_readiness` instead, so a clean machine must not fail here.
             "--json".into(),
         ]
     }

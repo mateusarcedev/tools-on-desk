@@ -1886,13 +1886,7 @@ mod tests {
         assert!(packages.contains_key("node_modules/playwright-core"));
         assert_eq!(
             crate::engines::DependencyManager::motion_studio_init_args(),
-            vec![
-                "init",
-                "--profile=interactive",
-                "--agents=codex",
-                "--strict",
-                "--json"
-            ]
+            vec!["init", "--profile=interactive", "--agents=codex", "--json"]
         );
     }
 
