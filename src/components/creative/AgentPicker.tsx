@@ -3,6 +3,7 @@ import { AgentInfo } from '../../types/creative';
 import { TauriService } from '../../services/tauri';
 import { AVAILABILITY_LABEL, groupAgents, isRunnableLocalAgent } from '../../services/agents';
 import { Button } from '../common/Button';
+import { Select } from '../common/Select';
 
 export interface AgentChoice {
   /** '' = fluxo padrão (provedor por API configurado, ou plano local). */
@@ -40,15 +41,6 @@ export const AgentPicker: React.FC<AgentPickerProps> = ({ value, onChange, disab
 
   const { local, api } = groupAgents(agents);
   const current = local.find((a) => a.id === value.agentId);
-  const selectStyle: React.CSSProperties = {
-    height: 32,
-    padding: '0 8px',
-    borderRadius: 6,
-    backgroundColor: 'var(--bg)',
-    border: '1px solid var(--line)',
-    color: 'var(--fg)',
-    fontSize: 12,
-  };
 
   return (
     <div
@@ -59,13 +51,12 @@ export const AgentPicker: React.FC<AgentPickerProps> = ({ value, onChange, disab
         <label htmlFor="agent-picker-select" style={{ fontSize: 12, fontWeight: 500, color: 'var(--muted)' }}>
           Planejar com
         </label>
-        <select
+        <Select
           id="agent-picker-select"
           aria-label="Agente ou provedor de planejamento"
           value={value.agentId}
           disabled={disabled}
           onChange={(e) => onChange({ agentId: e.target.value, model: '' })}
-          style={selectStyle}
         >
           <optgroup label="Padrão">
             <option value="">
@@ -81,15 +72,14 @@ export const AgentPicker: React.FC<AgentPickerProps> = ({ value, onChange, disab
               </option>
             ))}
           </optgroup>
-        </select>
+        </Select>
 
         {current && current.available_models.length > 0 && (
-          <select
+          <Select
             aria-label="Modelo do agente"
             value={value.model}
             disabled={disabled}
             onChange={(e) => onChange({ ...value, model: e.target.value })}
-            style={selectStyle}
           >
             <option value="">Modelo padrão da CLI</option>
             {current.available_models.map((m) => (
@@ -97,7 +87,7 @@ export const AgentPicker: React.FC<AgentPickerProps> = ({ value, onChange, disab
                 {m.name}
               </option>
             ))}
-          </select>
+          </Select>
         )}
 
         <Button size="sm" variant="secondary" onClick={refresh} disabled={loading || disabled}>

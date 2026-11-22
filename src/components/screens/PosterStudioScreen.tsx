@@ -5,6 +5,7 @@ import { SegmentedControl } from '../common/SegmentedControl';
 import { Switch } from '../common/Switch';
 import { PosterConfig, PaperType, ColorEffect } from '../../types/poster';
 import { TauriService } from '../../services/tauri';
+import { Select } from '../common/Select';
 
 interface PosterStudioScreenProps {
   onShowToast: (msg: string, kind?: 'ok' | 'err' | 'warn') => void;
@@ -776,18 +777,9 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                       <label style={{ fontSize: '11.5px', color: 'var(--fg-dim)', display: 'block', marginBottom: 4 }}>
                         Estilo de Pôster
                       </label>
-                      <select
+                      <Select fullWidth
                         value={config.effect}
                         onChange={(e) => setConfig((prev) => ({ ...prev, effect: e.target.value as ColorEffect }))}
-                        style={{
-                          width: '100%',
-                          padding: '8px',
-                          background: 'var(--bg)',
-                          border: '1px solid var(--line)',
-                          borderRadius: 6,
-                          color: 'var(--fg)',
-                          fontFamily: 'var(--sans)',
-                        }}
                       >
                         <option value="Original">Original (Foto sem retícula)</option>
                         <option value="P&B">Preto e Branco</option>
@@ -795,7 +787,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                         <option value="HalftoneColor">Halftone Colorido (Pop-Art)</option>
                         <option value="FloydSteinberg">Dithering Floyd-Steinberg</option>
                         <option value="HighContrast">Alto Contraste</option>
-                      </select>
+                      </Select>
                     </div>
 
                     {(config.effect === 'HalftoneMono' || config.effect === 'HalftoneColor') && (

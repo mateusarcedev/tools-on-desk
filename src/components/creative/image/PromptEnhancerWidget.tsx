@@ -4,6 +4,7 @@ import { isRunnableLocalAgent, pickDefaultAgent } from '../../../services/agents
 import { TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
+import { Select } from '../../common/Select';
 
 interface PromptEnhancerWidgetProps {
   currentPrompt: string;
@@ -100,19 +101,9 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
             Direção de Arte com Agente
           </span>
 
-          <select
+          <Select size="sm"
             value={selectedAgentId}
             onChange={(e) => handleAgentChange(e.target.value)}
-            style={{
-              height: 28,
-              padding: '0 8px',
-              borderRadius: 5,
-              backgroundColor: 'var(--bg)',
-              border: '1px solid var(--line)',
-              color: 'var(--fg)',
-              fontSize: 12,
-              fontFamily: 'Geist, sans-serif',
-            }}
           >
             {agents.length === 0 && <option value="">Nenhum agente local</option>}
             {agents.map((ag) => (
@@ -120,23 +111,13 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
                 {ag.name} {ag.availability === 'ready' ? '✓ autenticado' : ag.availability === 'auth_unverified' ? '• login não verificável' : ag.availability === 'unauthenticated' ? '⚠ não autenticado' : '✗ indisponível'}
               </option>
             ))}
-          </select>
+          </Select>
 
           {activeAgent && activeAgent.available_models.length > 0 && (
-            <select
+            <Select size="sm"
               aria-label="Modelo do agente"
               value={selectedModel}
               onChange={(e) => setSelectedModel(e.target.value)}
-              style={{
-                height: 28,
-                padding: '0 8px',
-                borderRadius: 5,
-                backgroundColor: 'var(--bg)',
-                border: '1px solid var(--line)',
-                color: 'var(--fg)',
-                fontSize: 11,
-                fontFamily: 'var(--mono, monospace)',
-              }}
             >
               <option value="">Modelo padrão da CLI</option>
               {activeAgent.available_models.map((m) => (
@@ -144,7 +125,7 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
                   {m.name}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
 
           {references.length > 0 && (

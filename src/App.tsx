@@ -25,6 +25,7 @@ import { SettingsScreen } from './components/screens/SettingsScreen';
 import { SetupCenterModal } from './components/setup/SetupCenterModal';
 import { MigrationModal } from './components/migration/MigrationModal';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
+import { applyNativeTheme } from './services/theme';
 
 export const App: React.FC = () => {
   const [screen, setScreen] = useState<ScreenId>('home');
@@ -65,6 +66,10 @@ export const App: React.FC = () => {
 
   const isDarkMode =
     themePref === 'Escuro' || (themePref === 'Sistema' && sysDark);
+
+  useEffect(() => {
+    applyNativeTheme(isDarkMode ? 'dark' : 'light');
+  }, [isDarkMode]);
 
   const cycleTheme = () => {
     const next: ThemePreference = isDarkMode ? 'Claro' : 'Escuro';

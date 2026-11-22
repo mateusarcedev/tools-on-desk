@@ -11,6 +11,7 @@ import {
 import { TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
+import { Select } from '../../common/Select';
 
 interface AiAgentsSettingsProps {
   onShowToast?: (msg: string, kind?: 'ok' | 'err' | 'warn') => void;
@@ -329,20 +330,10 @@ export const AiAgentsSettings: React.FC<AiAgentsSettingsProps> = ({
           {currentAgent && currentAgent.available_models.length > 0 && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span style={{ fontSize: 11, color: 'var(--muted)' }}>Modelo:</span>
-              <select
+              <Select size="sm"
                 aria-label="Modelo do agente"
                 value={selectedModel}
                 onChange={(e) => setSelectedModel(e.target.value)}
-                style={{
-                  height: 28,
-                  padding: '0 8px',
-                  borderRadius: 4,
-                  backgroundColor: 'var(--bg)',
-                  border: '1px solid var(--line)',
-                  color: 'var(--fg)',
-                  fontSize: 11,
-                  fontFamily: 'var(--mono, monospace)',
-                }}
               >
                 <option value="">Padrão da CLI</option>
                 {currentAgent.available_models.map((m) => (
@@ -350,7 +341,7 @@ export const AiAgentsSettings: React.FC<AiAgentsSettingsProps> = ({
                     {m.name}
                   </option>
                 ))}
-              </select>
+              </Select>
             </div>
           )}
         </div>

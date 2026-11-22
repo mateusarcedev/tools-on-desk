@@ -1,5 +1,6 @@
 import React from 'react';
 import { TemplateParameter } from '../../../types/creative';
+import { Select } from '../../common/Select';
 
 interface ParameterAdjusterProps {
   parameters: TemplateParameter[];
@@ -96,25 +97,16 @@ export const ParameterAdjuster: React.FC<ParameterAdjusterProps> = ({
             )}
 
             {param.param_type === 'select' && param.options && (
-              <select
+              <Select fullWidth
                 value={param.current_value}
                 onChange={(e) => onChange(param.id, e.target.value)}
-                style={{
-                  width: '100%',
-                  padding: '8px 10px',
-                  borderRadius: 6,
-                  backgroundColor: 'var(--bg)',
-                  border: '1px solid var(--line)',
-                  color: 'var(--fg)',
-                  fontSize: 13,
-                }}
               >
                 {param.options.map((opt) => (
                   <option key={opt} value={opt}>
                     {opt}
                   </option>
                 ))}
-              </select>
+              </Select>
             )}
 
             {param.param_type === 'number' && (

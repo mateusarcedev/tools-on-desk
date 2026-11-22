@@ -4,6 +4,7 @@ import { ErrorLogEntry, ErrorLogFilter, ErrorLogStats } from '../../types/errorL
 import { Icon } from '../common/Icon';
 import { Button } from '../common/Button';
 import { TauriService } from '../../services/tauri';
+import { Select } from '../common/Select';
 
 interface HistoryScreenProps {
   history: HistoryItem[];
@@ -863,19 +864,9 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
               </div>
 
               {/* Module Filter */}
-              <select
+              <Select size="sm"
                 value={errorModule}
                 onChange={(e) => setErrorModule(e.target.value)}
-                style={{
-                  height: 32,
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--line)',
-                  borderRadius: 6,
-                  padding: '0 8px',
-                  color: 'var(--fg)',
-                  fontSize: '12px',
-                  outline: 'none',
-                }}
               >
                 <option value="all">Módulo: Todos</option>
                 <option value="documents">Documentos</option>
@@ -885,70 +876,40 @@ export const HistoryScreen: React.FC<HistoryScreenProps> = ({
                 <option value="images">Imagens</option>
                 <option value="posters">Pôsteres</option>
                 <option value="ui">Interface / Sistema</option>
-              </select>
+              </Select>
 
               {/* Severity Filter */}
-              <select
+              <Select size="sm"
                 value={errorSeverity}
                 onChange={(e) => setErrorSeverity(e.target.value)}
-                style={{
-                  height: 32,
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--line)',
-                  borderRadius: 6,
-                  padding: '0 8px',
-                  color: 'var(--fg)',
-                  fontSize: '12px',
-                  outline: 'none',
-                }}
               >
                 <option value="all">Severidade: Todas</option>
                 <option value="critical">Crítico</option>
                 <option value="error">Erro</option>
                 <option value="warning">Aviso</option>
                 <option value="info">Informativo</option>
-              </select>
+              </Select>
 
               {/* Status Filter */}
-              <select
+              <Select size="sm"
                 value={errorStatus}
                 onChange={(e) => setErrorStatus(e.target.value)}
-                style={{
-                  height: 32,
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--line)',
-                  borderRadius: 6,
-                  padding: '0 8px',
-                  color: 'var(--fg)',
-                  fontSize: '12px',
-                  outline: 'none',
-                }}
               >
                 <option value="all">Status: Todos</option>
                 <option value="unresolved">Não resolvidos</option>
                 <option value="resolved">Resolvidos</option>
-              </select>
+              </Select>
 
               {/* Period Filter */}
-              <select
+              <Select size="sm"
                 value={errorPeriod}
                 onChange={(e) => setErrorPeriod(e.target.value)}
-                style={{
-                  height: 32,
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--line)',
-                  borderRadius: 6,
-                  padding: '0 8px',
-                  color: 'var(--fg)',
-                  fontSize: '12px',
-                  outline: 'none',
-                }}
               >
                 <option value="all">Período: Todo histórico</option>
                 <option value="24h">Últimas 24 horas</option>
                 <option value="7d">Últimos 7 dias</option>
                 <option value="30d">Últimos 30 dias</option>
-              </select>
+              </Select>
             </div>
 
             {/* Error Cards List */}

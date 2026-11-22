@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
+import { Select } from '../../common/Select';
 
 interface BriefingData {
   goal: string;
@@ -136,18 +137,9 @@ export const BriefingAssistant: React.FC<BriefingAssistantProps> = ({ onComplete
             <label style={{ display: 'block', fontSize: 13, fontWeight: 500, marginBottom: 6, color: 'var(--fg)' }}>
               Nicho ou Categoria de Mercado
             </label>
-            <select
+            <Select fullWidth
               value={data.niche}
               onChange={(e) => setData({ ...data, niche: e.target.value })}
-              style={{
-                width: '100%',
-                padding: '10px 12px',
-                borderRadius: 8,
-                backgroundColor: 'var(--bg)',
-                border: '1px solid var(--line)',
-                color: 'var(--fg)',
-                fontSize: 13,
-              }}
             >
               <option value="Tecnologia & Gadgets">Tecnologia & Gadgets</option>
               <option value="Moda & Acessórios">Moda & Acessórios</option>
@@ -155,7 +147,7 @@ export const BriefingAssistant: React.FC<BriefingAssistantProps> = ({ onComplete
               <option value="Saúde & Fitness">Saúde & Fitness</option>
               <option value="Serviços & B2B">Serviços & B2B</option>
               <option value="Educação & Cursos">Educação & Cursos</option>
-            </select>
+            </Select>
           </div>
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 12 }}>

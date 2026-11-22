@@ -24,6 +24,7 @@ import { PromptEnhancerWidget } from '../../creative/image/PromptEnhancerWidget'
 import { ImageEditorModal } from '../../creative/image/ImageEditorModal';
 import { ReferenceFilesManager } from '../../creative/image/ReferenceFilesManager';
 import { GenerationMetadataModal } from '../../creative/image/GenerationMetadataModal';
+import { Select } from '../../common/Select';
 
 export const CreativeStudioScreen: React.FC = () => {
   const [activeTab, setActiveTab] = useState<CreativeStudioTab>('overview');
@@ -781,18 +782,9 @@ export const CreativeStudioScreen: React.FC = () => {
               >
                 <div>
                   <h4 style={{ margin: '0 0 8px 0', fontSize: 13, fontWeight: 600 }}>Modelo de Síntese</h4>
-                  <select
+                  <Select fullWidth size="sm"
                     value={selectedModel}
                     onChange={(e) => handleModelChange(e.target.value)}
-                    style={{
-                      width: '100%',
-                      padding: '8px 10px',
-                      borderRadius: 6,
-                      backgroundColor: 'var(--bg)',
-                      border: '1px solid var(--line)',
-                      color: 'var(--fg)',
-                      fontSize: 12,
-                    }}
                   >
                     {imageCapabilities.length > 0 ? (
                       imageCapabilities.map((cap) => (
@@ -807,7 +799,7 @@ export const CreativeStudioScreen: React.FC = () => {
                         <option value="stabilityai/stable-diffusion-3.5-large">Stable Diffusion 3.5 Large</option>
                       </>
                     )}
-                  </select>
+                  </Select>
                 </div>
 
                 {/* Steps Slider */}
@@ -1140,24 +1132,16 @@ export const CreativeStudioScreen: React.FC = () => {
                     fontSize: 12,
                   }}
                 />
-                <select
+                <Select size="sm"
                   value={skillCategory}
                   onChange={(e) => setSkillCategory(e.target.value)}
-                  style={{
-                    padding: '6px 10px',
-                    borderRadius: 6,
-                    backgroundColor: 'var(--surface)',
-                    border: '1px solid var(--line)',
-                    color: 'var(--fg)',
-                    fontSize: 12,
-                  }}
                 >
                   <option value="all">Todas as Categorias</option>
                   <option value="design">Design Gráfico</option>
                   <option value="motion">Motion Design</option>
                   <option value="video">Vídeo & Roteiro</option>
                   <option value="3d_quality">3D & Qualidade</option>
-                </select>
+                </Select>
               </div>
             </div>
 

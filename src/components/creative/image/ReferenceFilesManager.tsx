@@ -7,6 +7,7 @@ import {
 import { TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
+import { Select } from '../../common/Select';
 
 interface ReferenceFilesManagerProps {
   references: ProcessedReference[];
@@ -409,26 +410,16 @@ export const ReferenceFilesManager: React.FC<ReferenceFilesManagerProps> = ({
                 {/* Purpose Selector */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                   <span style={{ fontSize: 11, color: 'var(--muted)' }}>Finalidade:</span>
-                  <select
+                  <Select size="sm"
                     value={item.purpose}
                     onChange={(e) => handlePurposeChange(idx, e.target.value as ReferencePurpose)}
-                    style={{
-                      height: 28,
-                      padding: '0 8px',
-                      borderRadius: 4,
-                      backgroundColor: 'var(--bg)',
-                      border: '1px solid var(--line)',
-                      color: 'var(--fg)',
-                      fontSize: 11,
-                      fontFamily: 'Geist, sans-serif',
-                    }}
                   >
                     {PURPOSE_OPTIONS.map((opt) => (
                       <option key={opt.id} value={opt.id}>
                         {opt.label}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                 </div>
 
                 {/* Action Buttons */}

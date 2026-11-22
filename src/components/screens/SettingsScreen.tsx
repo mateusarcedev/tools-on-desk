@@ -7,6 +7,7 @@ import { TauriService } from '../../services/tauri';
 import { ErrorLogStats } from '../../types/errorLog';
 import { DependencyInfo, DependencyInstallProgress } from '../../types/dependencies';
 import { AiAgentsSettings } from './settings/AiAgentsSettings';
+import { Select } from '../common/Select';
 
 interface SettingsScreenProps {
   settings: AppSettings;
@@ -802,25 +803,15 @@ export const SettingsScreen: React.FC<SettingsScreenProps> = ({
             </div>
           </div>
 
-          <select
+          <Select size="sm"
             value={retentionDays}
             onChange={(e) => setRetentionDays(parseInt(e.target.value, 10))}
-            style={{
-              height: 32,
-              background: 'var(--surface-2)',
-              border: '1px solid var(--line)',
-              borderRadius: 6,
-              padding: '0 10px',
-              color: 'var(--fg)',
-              fontSize: '12px',
-              outline: 'none',
-            }}
           >
             <option value={7}>Manter últimos 7 dias</option>
             <option value={30}>Manter últimos 30 dias</option>
             <option value={90}>Manter últimos 90 dias</option>
             <option value={0}>Limpar todos os registros</option>
-          </select>
+          </Select>
         </div>
 
         {/* Action Buttons */}
