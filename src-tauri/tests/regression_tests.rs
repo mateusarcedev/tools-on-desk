@@ -58,6 +58,9 @@ async fn test_regression_black_frame_detection() -> Result<(), Box<dyn std::erro
                     gradient: None,
                     animation: None,
                     z_index: 1,
+                    tracks: vec![],
+                    exit: None,
+                    text_animation: None,
                 },
                 MotionLayer {
                     asset_id: None,
@@ -89,9 +92,16 @@ async fn test_regression_black_frame_detection() -> Result<(), Box<dyn std::erro
                     gradient: None,
                     animation: None,
                     z_index: 2,
+                    tracks: vec![],
+                    exit: None,
+                    text_animation: None,
                 },
             ],
+            transition_in: None,
+            transition_out: None,
+            camera: None,
         }],
+        fidelity: vec![],
     };
 
     let temp_dir = Path::new("/tmp/test_reg_black_frame");
@@ -259,6 +269,7 @@ fn test_regression_no_dropped_components() {
                 references_used: vec![],
                 version: "1.0".to_string(),
             },
+            brief_fidelity: Default::default(),
         };
 
         let comp = director.plan_to_composition(&plan);
@@ -301,7 +312,11 @@ async fn test_regression_cancellation_stops_render_and_cleans_up()
             start_time: 0.0,
             duration_sec: 5.0,
             layers: vec![],
+            transition_in: None,
+            transition_out: None,
+            camera: None,
         }],
+        fidelity: vec![],
     };
 
     let temp_dir = Path::new("/tmp/test_reg_cancel");
@@ -392,8 +407,15 @@ async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn 
                 gradient: None,
                 animation: None,
                 z_index: 1,
+                tracks: vec![],
+                exit: None,
+                text_animation: None,
             }],
+            transition_in: None,
+            transition_out: None,
+            camera: None,
         }],
+        fidelity: vec![],
     };
 
     let temp_dir = Path::new("/tmp/test_reg_duration");
@@ -711,6 +733,7 @@ mod component_type_contract {
                 references_used: vec![],
                 version: "1.0".to_string(),
             },
+            brief_fidelity: Default::default(),
         };
         plan.project.duration_sec = 2.0;
         MotionDirector::new().plan_to_composition(&plan)

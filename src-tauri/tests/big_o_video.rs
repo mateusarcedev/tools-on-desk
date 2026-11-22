@@ -208,6 +208,7 @@ async fn test_big_o_educational_video() {
                 ],
             },
         ],
+        brief_fidelity: Default::default(),
     };
 
     let composition = MotionDirector::new().plan_to_composition(&plan);
@@ -440,6 +441,8 @@ fn create_layer(
                 easing: "ease_out".to_string(),
             }],
             preset: Some("fade_in".to_string()),
+            exit: None,
+            text_animation: None,
         }),
         z_index,
         component_type: {

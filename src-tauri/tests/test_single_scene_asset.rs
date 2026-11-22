@@ -176,6 +176,8 @@ async fn test_manual_plan_with_asset() {
                             },
                         ],
                         preset: Some("zoom_in".to_string()),
+                        exit: None,
+                        text_animation: None,
                     }),
                     z_index: 10,
                     component_type: None,
@@ -195,6 +197,7 @@ async fn test_manual_plan_with_asset() {
             ],
             version: "1.0".to_string(),
         },
+        brief_fidelity: Default::default(),
     };
 
     let director = toolsondesk_lib::engines::MotionDirector::new();

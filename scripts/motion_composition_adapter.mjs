@@ -14,6 +14,73 @@ const EASING_MAP = {
   spring: 'spring', bounce: 'outBack',
 };
 
+// Motion Studio direction features realised by this adapter (M16). Anything else is rejected with a
+// structured error: the Rust side records unsupported plan instructions as fidelity notes instead.
+export const TRACK_PROPERTIES = new Set(['x', 'y', 'scale', 'rotation', 'opacity']);
+export const EXIT_EFFECTS = new Set(['fade_out', 'slide_up_out', 'slide_down_out', 'slide_left_out', 'slide_right_out', 'zoom_out']);
+export const TEXT_ANIMATION_MODES = new Set(['words', 'chars', 'lines']);
+export const TEXT_ANIMATION_EFFECTS = new Set(['rise', 'fade', 'pop', 'type']);
+export const SCENE_TRANSITIONS = new Set(['fade', 'slide_left', 'slide_right', 'slide_up', 'slide_down', 'zoom', 'wipe_left', 'wipe_right', 'wipe_up', 'wipe_down']);
+export const CAMERA_MOVES = new Set(['push_in', 'pull_out', 'pan_left', 'pan_right', 'tilt_up', 'tilt_down', 'drift', 'ken_burns']);
+const CORE_EASINGS = new Set(['linear', 'inQuad', 'outQuad', 'inOutQuad', 'outCubic', 'inOutCubic', 'outQuart', 'outExpo', 'inOutSine', 'outBack', 'spring']);
+const toCoreEasing = (value, field) => {
+  const e = String(value ?? 'ease_out');
+  if (CORE_EASINGS.has(e)) return e;
+  if (Object.hasOwn(EASING_MAP, e)) return EASING_MAP[e];
+  fail('UNSUPPORTED_EASING', `A curva "${e}" (${field}) não tem equivalente nas curvas do MOTION Core.`);
+};
+
+function normalizeTracks(layer, layerId) {
+  if (layer.tracks === undefined || layer.tracks === null) return [];
+  if (!Array.isArray(layer.tracks) || layer.tracks.length > 8) fail('INVALID_COMPOSITION', `tracks de ${layerId} precisa ser uma lista com até 8 trilhas.`);
+  return layer.tracks.map((track, i) => {
+    const property = String(track?.property ?? '');
+    if (!TRACK_PROPERTIES.has(property)) fail('UNSUPPORTED_TRACK', `A propriedade animada "${property}" (${layerId}) não é suportada; use ${[...TRACK_PROPERTIES].join(', ')}.`, { layerId });
+    if (!Array.isArray(track.keyframes) || track.keyframes.length < 2 || track.keyframes.length > 16) fail('INVALID_COMPOSITION', `A trilha ${property} de ${layerId} precisa de 2 a 16 keyframes.`);
+    const keyframes = track.keyframes.map((kf, k) => ({
+      time: finite(kf?.time, NaN, `${layerId}.tracks[${i}].keyframes[${k}].time`, { min: 0, max: 1 }),
+      value: finite(kf?.value, NaN, `${layerId}.tracks[${i}].keyframes[${k}].value`, { min: -100000, max: 100000 }),
+    })).sort((a, b) => a.time - b.time);
+    return { property, keyframes, easing: toCoreEasing(track.easing, `${layerId}.tracks.${property}`) };
+  });
+}
+
+function normalizeExit(layer, layerId, layerDuration) {
+  if (!layer.exit) return null;
+  const effect = String(layer.exit.effect ?? '');
+  if (!EXIT_EFFECTS.has(effect)) fail('UNSUPPORTED_ANIMATION', `A saída "${effect}" (${layerId}) não é suportada.`, { layerId, effect });
+  return { effect, duration_sec: finite(layer.exit.duration_sec, 0.4, `${layerId}.exit.duration_sec`, { min: 0.01, max: layerDuration }), easing: toCoreEasing(layer.exit.easing ?? 'ease_in_out', `${layerId}.exit`) };
+}
+
+function normalizeTextAnimation(layer, layerId, type) {
+  if (!layer.text_animation) return null;
+  if (type !== 'text') fail('INVALID_COMPOSITION', `text_animation só se aplica a layers de texto (${layerId}).`);
+  const mode = String(layer.text_animation.mode ?? 'words');
+  const effect = String(layer.text_animation.effect ?? 'rise');
+  if (!TEXT_ANIMATION_MODES.has(mode)) fail('UNSUPPORTED_TEXT_ANIMATION', `Modo de tipografia animada "${mode}" (${layerId}) não suportado.`, { layerId });
+  if (!TEXT_ANIMATION_EFFECTS.has(effect)) fail('UNSUPPORTED_TEXT_ANIMATION', `Efeito de tipografia animada "${effect}" (${layerId}) não suportado.`, { layerId });
+  return {
+    mode, effect,
+    stagger_sec: finite(layer.text_animation.stagger_sec, mode === 'chars' ? 0.03 : 0.08, `${layerId}.text_animation.stagger_sec`, { min: 0, max: 2 }),
+    duration_sec: finite(layer.text_animation.duration_sec, 0.5, `${layerId}.text_animation.duration_sec`, { min: 0.01, max: 5 }),
+    easing: toCoreEasing(layer.text_animation.easing ?? 'ease_out', `${layerId}.text_animation`),
+  };
+}
+
+function normalizeTransition(value, field, sceneDuration) {
+  if (!value) return null;
+  const kind = String(value.kind ?? value.type ?? '');
+  if (!SCENE_TRANSITIONS.has(kind)) fail('UNSUPPORTED_TRANSITION', `A transição "${kind}" (${field}) não é suportada.`);
+  return { kind, duration_sec: finite(value.duration_sec, 0.5, `${field}.duration_sec`, { min: 0.01, max: sceneDuration / 2 }), easing: toCoreEasing(value.easing ?? 'ease_in_out', field) };
+}
+
+function normalizeCamera(value, field) {
+  if (!value) return null;
+  const kind = String(value.kind ?? '');
+  if (!CAMERA_MOVES.has(kind)) fail('UNSUPPORTED_CAMERA', `O movimento de câmera "${kind}" (${field}) não é suportado.`);
+  return { kind, intensity: finite(value.intensity, 1, `${field}.intensity`, { min: 0, max: 3 }), easing: toCoreEasing(value.easing ?? 'inOutSine', field) };
+}
+
 export class MotionCompositionAdapterError extends Error {
   constructor(code, message, details) {
     super(message);
@@ -100,10 +167,13 @@ function normalizeComposition(input) {
         scale: finite(layer.scale, 1, `${layerId}.scale`, { min: 0.0001, max: 100 }),
         rotation: finite(layer.rotation, 0, `${layerId}.rotation`, { min: -36000, max: 36000 }),
         z_index: finite(layer.z_index, 0, `${layerId}.z_index`, { min: -100000, max: 100000 }),
+        tracks: normalizeTracks(layer, layerId),
+        exit: normalizeExit(layer, layerId, layerDuration),
+        text_animation: normalizeTextAnimation(layer, layerId, type),
       };
       if (layer.animation) {
         const effect = String(layer.animation.effect ?? '');
-        if (!['fade_in', 'slide_up', 'zoom_in', 'bounce', 'glow', 'wipe', 'pulse', 'typewriter'].includes(effect)) {
+        if (!['fade_in', 'slide_up', 'slide_down', 'slide_left', 'slide_right', 'zoom_in', 'scale_in', 'bounce', 'spring', 'glow', 'wipe', 'pulse', 'typewriter'].includes(effect)) {
           fail('UNSUPPORTED_ANIMATION', `O efeito de animação "${effect}" não tem mapeamento MOTION compatível.`, { layerId, effect });
         }
         if (!Object.hasOwn(EASING_MAP, layer.animation.easing ?? 'linear')) {
@@ -119,7 +189,12 @@ function normalizeComposition(input) {
       }
       return result;
     }).sort((a, b) => a.z_index - b.z_index);
-    return { id, title: String(scene.title ?? id), start_time: start, duration_sec: sceneDuration, layers };
+    return {
+      id, title: String(scene.title ?? id), start_time: start, duration_sec: sceneDuration, layers,
+      transition_in: normalizeTransition(scene.transition_in, `${id}.transition_in`, sceneDuration),
+      transition_out: normalizeTransition(scene.transition_out, `${id}.transition_out`, sceneDuration),
+      camera: normalizeCamera(scene.camera, `${id}.camera`),
+    };
   });
   return {
     id: compositionId,
@@ -272,7 +347,7 @@ function buildChart(layer) {
   }).join('');
 }
 
-async function buildLayerMarkup(layer, index, dataUrl, core, composition, manifest, componentFrames, defs) {
+async function buildLayerMarkup(layer, index, dataUrl, core, composition, manifest, componentFrames, defs, runtimeSpec) {
   const cx = layer.x + layer.width / 2;
   const cy = layer.y + layer.height / 2;
   const scale = layer.scale;
@@ -352,8 +427,11 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
   }
 
   let timing = null;
-  if (layer.animation) {
+  if (layer.animation && !layer.text_animation) {
     const animation = layer.animation;
+    if (animation.effect === 'glow') {
+      manifest.diagnostics.push({ layer_id: layer.id, code: 'EFFECT_APPROXIMATED', kind: 'approximated', message: `O efeito "glow" do layer ${layer.id} não existe no MOTION Core 1.1.1; foi realizado como fade.` });
+    }
     const start = layer.start_time + animation.delay_sec;
     const duration = animation.duration_sec;
     const easing = animation.easing;
@@ -361,19 +439,237 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
       timing = { target: `[data-motion-layer="${index}"]`, effect: 'fade', start, duration, from: 0, to: 1, easing };
     } else if (animation.effect === 'slide_up') {
       timing = { target: `[data-motion-layer="${index}"]`, effect: 'translate', start, duration, from: [0, Math.round(layer.height * 0.12)], to: [0, 0], fade: true, easing };
-    } else if (animation.effect === 'zoom_in' || animation.effect === 'bounce') {
-      timing = { target: `[data-motion-layer="${index}"]`, effect: 'pop', start, duration, from: animation.effect === 'bounce' ? 0.72 : 0.55, easing };
+    } else if (animation.effect === 'slide_down' || animation.effect === 'slide_left' || animation.effect === 'slide_right') {
+      // Same Core `translate` as slide_up, entering from the opposite side (offset = 12% of the layer size).
+      const offsets = {
+        slide_down: [0, -Math.round(layer.height * 0.12)],
+        slide_left: [Math.round(layer.width * 0.12), 0],
+        slide_right: [-Math.round(layer.width * 0.12), 0],
+      };
+      timing = { target: `[data-motion-layer="${index}"]`, effect: 'translate', start, duration, from: offsets[animation.effect], to: [0, 0], fade: true, easing };
+    } else if (['zoom_in', 'scale_in', 'bounce', 'spring'].includes(animation.effect)) {
+      // zoom_in/scale_in grow from 55%; bounce/spring (springy entrances) start closer to full size.
+      timing = { target: `[data-motion-layer="${index}"]`, effect: 'pop', start, duration, from: ['bounce', 'spring'].includes(animation.effect) ? 0.72 : 0.55, easing };
     } else if (animation.effect === 'pulse') {
       timing = { target: `[data-motion-layer="${index}"]`, effect: 'pulse', start, duration, amplitude: 0.1, cycles: 2, easing: 'linear' };
     } else if (animation.effect === 'wipe') {
       timing = { target: `[data-motion-layer="${index}"]`, effect: 'reveal', start, duration, direction: 'up', easing };
     }
   }
-  if (timing) manifest.timeline.push(timing);
+  if (timing) {
+    manifest.timeline.push(timing);
+    manifest.realized.push({ scope: 'layer', id: layer.id, feature: `entrance:${layer.animation.effect}` });
+  }
   const begin = layer.start_time;
   const end = Math.min(layer.start_time + layer.duration_sec, composition.duration);
-  const sceneLayer = `<g data-motion-layer="${index}" data-layer-id="${escAttr(layer.id)}" data-layer-type="${escAttr(layer.layer_type)}" data-layer-start="${begin}" data-layer-end="${end}" data-base-transform="${escAttr(baseTransform)}" transform="${escAttr(baseTransform)}" style="visibility:hidden"><g opacity="${layer.opacity}">${body}</g></g>`;
+  let inner = `<g opacity="${layer.opacity}">${body}</g>`;
+  if (layer.tracks.length) {
+    runtimeSpec.tracks.push({
+      index, start: begin, duration: end - begin, tracks: layer.tracks, cx, cy,
+      baseX: layer.x / composition.width, baseY: layer.y / composition.height, baseScale: layer.scale, baseRotation: layer.rotation,
+    });
+    inner = `<g data-motion-track="${index}">${inner}</g>`;
+    manifest.realized.push({ scope: 'layer', id: layer.id, feature: `tracks:${layer.tracks.map((t) => t.property).join(',')}` });
+  }
+  if (layer.exit) {
+    runtimeSpec.exits.push({ index, effect: layer.exit.effect, start: end - layer.exit.duration_sec, duration: layer.exit.duration_sec, easing: layer.exit.easing, w: layer.width, h: layer.height, cx, cy });
+    inner = `<g data-motion-exit="${index}">${inner}</g>`;
+    manifest.realized.push({ scope: 'layer', id: layer.id, feature: `exit:${layer.exit.effect}` });
+  }
+  if (layer.text_animation) {
+    const ta = layer.text_animation;
+    runtimeSpec.texts.push({
+      layerId: layer.id, mode: ta.mode, effect: ta.effect, stagger: ta.stagger_sec, duration: ta.duration_sec, easing: ta.easing,
+      start: begin + (layer.animation?.delay_sec ?? 0), boxX: layer.x, boxY: layer.y, boxW: layer.width, wrapWidth: layer.width,
+    });
+    manifest.realized.push({ scope: 'layer', id: layer.id, feature: `text_animation:${ta.mode}:${ta.effect}` });
+  }
+  const sceneLayer = `<g data-motion-layer="${index}" data-layer-id="${escAttr(layer.id)}" data-layer-type="${escAttr(layer.layer_type)}" data-layer-start="${begin}" data-layer-end="${end}" data-base-transform="${escAttr(baseTransform)}" transform="${escAttr(baseTransform)}" style="visibility:hidden">${inner}</g>`;
   return sceneLayer;
+}
+
+/**
+ * Deterministic timeline runtime embedded in the page (serialized with toString, so it must not
+ * reference anything outside its own body). State is a pure function of `t`; easing curves are the
+ * MOTION Core ones (`easings` exported by svg-motion), so timing matches the Core vocabulary.
+ * spec = { width, height, tracks[], exits[], texts[], scenes[] } built by compositionToMotionHtml.
+ */
+export function motionTimelineRuntime(svg, spec, easings) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const clamp01 = (x) => Math.min(1, Math.max(0, x));
+  const r4 = (n) => Math.round(n * 10000) / 10000;
+  const ease = (name, p) => (easings[name] || easings.outCubic)(clamp01(p));
+  const win = (t, start, dur) => (dur > 0 ? clamp01((t - start) / dur) : t >= start ? 1 : 0);
+  const about = (cx, cy, s, r) => `translate(${r4(cx)} ${r4(cy)}) rotate(${r4(r)}) scale(${r4(s)}) translate(${r4(-cx)} ${r4(-cy)})`;
+
+  // ---- kinetic typography: lay out tokens (words/chars/lines) with real font metrics, wrapped
+  // to the layer width, before the first frame. Deterministic for a given engine + font.
+  const textRuns = [];
+  for (const text of spec.texts) {
+    const source = svg.querySelector(`[data-motion-text-layer="${text.layerId}"]`);
+    if (!source) throw new Error(`MOTION timeline: texto ${text.layerId} não encontrado`);
+    const parent = source.parentNode;
+    const size = Number(source.getAttribute('font-size'));
+    const anchor = source.getAttribute('text-anchor') || 'start';
+    const content = source.textContent || '';
+    const probe = document.createElementNS(NS, 'text');
+    for (const a of ['font-size', 'font-family', 'font-weight']) probe.setAttribute(a, source.getAttribute(a));
+    probe.setAttribute('visibility', 'hidden');
+    parent.appendChild(probe);
+    const measure = (str) => { probe.textContent = str; return probe.getComputedTextLength(); };
+    const space = measure('a a') - measure('aa');
+    const words = content.split(/\s+/).filter(Boolean);
+    const lines = [];
+    let line = [], lineW = 0;
+    for (const w of words) {
+      const ww = measure(w);
+      if (line.length && lineW + space + ww > text.wrapWidth) { lines.push({ words: line, width: lineW }); line = []; lineW = 0; }
+      lineW += (line.length ? space : 0) + ww;
+      line.push({ text: w, width: ww });
+    }
+    if (line.length) lines.push({ words: line, width: lineW });
+    const lineHeight = size * 1.15;
+    const tokens = [];
+    lines.forEach((ln, li) => {
+      let x = anchor === 'middle' ? text.boxX + (text.boxW - ln.width) / 2 : anchor === 'end' ? text.boxX + text.boxW - ln.width : text.boxX;
+      const y = text.boxY + li * lineHeight;
+      ln.words.forEach((w, wi) => {
+        if (text.mode === 'chars') {
+          let cx = x;
+          for (const ch of w.text) { const cw = measure(ch); tokens.push({ str: ch, x: cx, y, w: cw, line: li }); cx += cw; }
+        } else {
+          tokens.push({ str: w.text, x, y, w: w.width, line: li });
+        }
+        x += w.width + (wi < ln.words.length - 1 ? space : 0);
+      });
+    });
+    parent.removeChild(probe);
+    source.setAttribute('visibility', 'hidden');
+    source.setAttribute('data-motion-text-source', 'replaced');
+    const nodes = tokens.map((tk, k) => {
+      const el = document.createElementNS(NS, 'text');
+      for (const a of ['font-size', 'font-family', 'font-weight', 'fill']) el.setAttribute(a, source.getAttribute(a));
+      el.setAttribute('x', r4(tk.x)); el.setAttribute('y', r4(tk.y));
+      el.setAttribute('dominant-baseline', 'hanging');
+      el.setAttribute('data-motion-token', String(k));
+      el.textContent = tk.str;
+      parent.appendChild(el);
+      return { el, tk };
+    });
+    textRuns.push({ ...text, nodes, size, lineCount: lines.length });
+  }
+
+  function seekTexts(t) {
+    for (const run of textRuns) {
+      run.nodes.forEach(({ el, tk }, k) => {
+        const order = run.mode === 'lines' ? tk.line : k;
+        const p = ease(run.easing, win(t, run.start + order * run.stagger, run.duration));
+        let op = p, tr = '';
+        if (run.effect === 'type') { op = t >= run.start + order * run.stagger ? 1 : 0; }
+        else if (run.effect === 'rise') { tr = `translate(0 ${r4((1 - p) * run.size * 0.45)})`; op = clamp01(p * 1.6); }
+        else if (run.effect === 'pop') { tr = about(tk.x + tk.w / 2, tk.y + run.size / 2, 0.55 + 0.45 * p, 0); op = clamp01(p * 2); }
+        el.setAttribute('opacity', String(r4(op)));
+        if (tr) el.setAttribute('transform', tr); else el.removeAttribute('transform');
+      });
+    }
+  }
+
+  function trackValue(kfs, u, easing) {
+    if (u <= kfs[0].time) return kfs[0].value;
+    for (let i = 0; i < kfs.length - 1; i++) {
+      const a = kfs[i], b = kfs[i + 1];
+      if (u <= b.time) return a.value + (b.value - a.value) * ease(easing, (u - a.time) / Math.max(1e-9, b.time - a.time));
+    }
+    return kfs[kfs.length - 1].value;
+  }
+
+  const trackEls = spec.tracks.map((tr) => ({ ...tr, el: svg.querySelector(`[data-motion-track="${tr.index}"]`) }));
+  const exitEls = spec.exits.map((ex) => ({ ...ex, el: svg.querySelector(`[data-motion-exit="${ex.index}"]`) }));
+  const sceneEls = spec.scenes.map((sc) => ({
+    ...sc,
+    tr: svg.querySelector(`[data-motion-transition="${sc.id}"]`),
+    cam: svg.querySelector(`[data-motion-camera="${sc.id}"]`),
+    clip: sc.clipId ? svg.querySelector(`#${sc.clipId} rect`) : null,
+  }));
+  for (const list of [trackEls, exitEls]) for (const item of list) if (!item.el) throw new Error('MOTION timeline: elemento animado ausente');
+
+  return {
+    seek(t) {
+      for (const tr of trackEls) {
+        const u = win(t, tr.start, tr.duration);
+        let dx = 0, dy = 0, s = 1, r = 0, op = 1;
+        for (const track of tr.tracks) {
+          const v = trackValue(track.keyframes, u, track.easing);
+          if (track.property === 'x') dx = (v - tr.baseX) * spec.width;
+          else if (track.property === 'y') dy = (v - tr.baseY) * spec.height;
+          else if (track.property === 'scale') s = v / tr.baseScale;
+          else if (track.property === 'rotation') r = v - tr.baseRotation;
+          else if (track.property === 'opacity') op = clamp01(v);
+        }
+        tr.el.setAttribute('transform', `translate(${r4(dx)} ${r4(dy)}) ${about(tr.cx, tr.cy, s, r)}`);
+        tr.el.setAttribute('opacity', String(r4(op)));
+      }
+      for (const ex of exitEls) {
+        const p = ease(ex.easing, win(t, ex.start, ex.duration));
+        let tr = '', op = 1 - p;
+        const d = { slide_up_out: [0, -ex.h * 0.15], slide_down_out: [0, ex.h * 0.15], slide_left_out: [-ex.w * 0.15, 0], slide_right_out: [ex.w * 0.15, 0] }[ex.effect];
+        if (d) tr = `translate(${r4(d[0] * p)} ${r4(d[1] * p)})`;
+        if (ex.effect === 'zoom_out') tr = about(ex.cx, ex.cy, 1 - 0.2 * p, 0);
+        ex.el.setAttribute('opacity', String(r4(op)));
+        if (tr) ex.el.setAttribute('transform', tr); else ex.el.removeAttribute('transform');
+      }
+      seekTexts(t);
+      const W = spec.width, H = spec.height, cx = W / 2, cy = H / 2;
+      for (const sc of sceneEls) {
+        if (sc.cam && sc.camera) {
+          const p = ease(sc.camera.easing, win(t, sc.start, sc.end - sc.start));
+          const k = sc.camera.intensity;
+          let s = 1, dx = 0, dy = 0;
+          switch (sc.camera.kind) {
+            case 'push_in': s = 1 + 0.12 * k * p; break;
+            case 'pull_out': s = 1 + 0.12 * k * (1 - p); break;
+            case 'pan_left': s = 1 + 0.08 * k; dx = 0.06 * W * k * (0.5 - p) * 2; break;
+            case 'pan_right': s = 1 + 0.08 * k; dx = -0.06 * W * k * (0.5 - p) * 2; break;
+            case 'tilt_up': s = 1 + 0.08 * k; dy = 0.06 * H * k * (0.5 - p) * 2; break;
+            case 'tilt_down': s = 1 + 0.08 * k; dy = -0.06 * H * k * (0.5 - p) * 2; break;
+            case 'drift': s = 1 + 0.03 * k + 0.02 * k * p; dx = 0.015 * W * k * Math.sin(Math.PI * p); dy = -0.01 * H * k * p; break;
+            case 'ken_burns': s = 1 + 0.1 * k * p; dx = -0.03 * W * k * p; dy = -0.02 * H * k * p; break;
+          }
+          sc.cam.setAttribute('transform', `translate(${r4(dx)} ${r4(dy)}) ${about(cx, cy, s, 0)}`);
+        }
+        if (sc.tr) {
+          let op = 1, tx = 0, ty = 0, s = 1, clip = null;
+          const phases = [];
+          if (sc.in) phases.push({ ...sc.in, p: ease(sc.in.easing, win(t, sc.start, sc.in.duration_sec)), dir: 'in' });
+          if (sc.out) phases.push({ ...sc.out, p: ease(sc.out.easing, win(t, sc.end - sc.out.duration_sec, sc.out.duration_sec)), dir: 'out' });
+          for (const ph of phases) {
+            const q = ph.dir === 'in' ? 1 - ph.p : ph.p; // 0 = fully on screen
+            const sign = ph.dir === 'in' ? 1 : -1;
+            switch (ph.kind) {
+              case 'fade': op *= 1 - q; break;
+              case 'slide_left': tx += sign * W * q; break;
+              case 'slide_right': tx -= sign * W * q; break;
+              case 'slide_up': ty += sign * H * q; break;
+              case 'slide_down': ty -= sign * H * q; break;
+              case 'zoom': s *= ph.dir === 'in' ? 1 + 0.15 * q : 1 - 0.08 * q; op *= 1 - q; break;
+              default: { // wipe_*: reveal (in) / hide (out) through an animated clip rect
+                const vis = 1 - q;
+                const rect = { wipe_left: [W * (1 - vis), 0, W * vis, H], wipe_right: [0, 0, W * vis, H], wipe_up: [0, H * (1 - vis), W, H * vis], wipe_down: [0, 0, W, H * vis] }[ph.kind];
+                clip = rect; // the out-wipe (later in the list) wins if both overlap
+              }
+            }
+          }
+          sc.tr.setAttribute('opacity', String(r4(op)));
+          sc.tr.setAttribute('transform', `translate(${r4(tx)} ${r4(ty)}) ${about(cx, cy, s, 0)}`);
+          if (sc.clip) {
+            const c = clip || [0, 0, W, H];
+            sc.clip.setAttribute('x', r4(c[0])); sc.clip.setAttribute('y', r4(c[1]));
+            sc.clip.setAttribute('width', r4(Math.max(0, c[2]))); sc.clip.setAttribute('height', r4(Math.max(0, c[3])));
+          }
+        }
+      }
+    },
+  };
 }
 
 /** Convert editable ToolsOnDesk Scene Graph JSON into a self-contained MOTION CLI HTML input. */
@@ -407,8 +703,9 @@ export async function compositionToMotionHtml(input, options = {}) {
     title: composition.title,
     motion: { package: '@technomanceer/motion-core', version: '1.1.1', callback: 'Core object + Skill positional normalized' },
     dimensions: { width: composition.width, height: composition.height, fps: composition.fps, duration_sec: composition.duration },
-    layerIds: [], assets: [], components: [], icons: [], timeline: [], diagnostics: [],
+    layerIds: [], assets: [], components: [], icons: [], timeline: [], diagnostics: [], realized: [],
   };
+  const runtimeSpec = { width: composition.width, height: composition.height, tracks: [], exits: [], texts: [], scenes: [] };
   const componentFrames = [];
   const defs = [];
   const sceneMarkup = [];
@@ -422,14 +719,29 @@ export async function compositionToMotionHtml(input, options = {}) {
       const assetType = ['image', 'screenshot'].includes(layer.layer_type) || (layer.layer_type === 'svg' && layer.asset_id) || layer.component_type === 'image-reveal';
       const dataUrl = assetType ? await resolveApprovedAsset(layer, options, core, manifest) : null;
       const effectiveLayer = { ...layer, start_time: scene.start_time + layer.start_time };
-      const layerHtml = await buildLayerMarkup(effectiveLayer, index, dataUrl, core, composition, manifest, componentFrames, defs);
+      const layerHtml = await buildLayerMarkup(effectiveLayer, index, dataUrl, core, composition, manifest, componentFrames, defs, runtimeSpec);
       sceneLayerMarkup.push(layerHtml);
       frameMetadata.push({ index, sceneStart: scene.start_time, sceneEnd: scene.start_time + scene.duration_sec, layerStart: effectiveLayer.start_time, layerEnd: Math.min(effectiveLayer.start_time + layer.duration_sec, composition.duration) });
     }
-    sceneMarkup.push(`<g data-motion-scene="${escAttr(scene.id)}" data-scene-start="${scene.start_time}" data-scene-end="${scene.start_time + scene.duration_sec}" style="visibility:hidden">${sceneLayerMarkup.join('')}</g>`);
+    let sceneBody = sceneLayerMarkup.join('');
+    const sceneEnd = scene.start_time + scene.duration_sec;
+    if (scene.camera || scene.transition_in || scene.transition_out) {
+      const wipes = [scene.transition_in, scene.transition_out].some((tr) => tr?.kind.startsWith('wipe_'));
+      const clipId = wipes ? `clip-scene-${runtimeSpec.scenes.length}` : null;
+      if (clipId) defs.push(`<clipPath id="${clipId}" clipPathUnits="userSpaceOnUse"><rect x="0" y="0" width="${composition.width}" height="${composition.height}"/></clipPath>`);
+      runtimeSpec.scenes.push({ id: scene.id, start: scene.start_time, end: sceneEnd, camera: scene.camera, in: scene.transition_in, out: scene.transition_out, clipId });
+      if (scene.camera) {
+        sceneBody = `<g data-motion-camera="${escAttr(scene.id)}">${sceneBody}</g>`;
+        manifest.realized.push({ scope: 'scene', id: scene.id, feature: `camera:${scene.camera.kind}` });
+      }
+      sceneBody = `<g data-motion-transition="${escAttr(scene.id)}"${clipId ? ` clip-path="url(#${clipId})"` : ''}>${sceneBody}</g>`;
+      if (scene.transition_in) manifest.realized.push({ scope: 'scene', id: scene.id, feature: `transition_in:${scene.transition_in.kind}` });
+      if (scene.transition_out) manifest.realized.push({ scope: 'scene', id: scene.id, feature: `transition_out:${scene.transition_out.kind}` });
+    }
+    sceneMarkup.push(`<g data-motion-scene="${escAttr(scene.id)}" data-scene-start="${scene.start_time}" data-scene-end="${sceneEnd}" style="visibility:hidden">${sceneBody}</g>`);
   }
   const normalizer = motionFrameContractSource();
-  let moduleImports = "import { createMotionDriver } from '@technomanceer/motion-core/frame';import { createSvgMotion } from '@technomanceer/motion-core/svg-motion';";
+  let moduleImports = "import { createMotionDriver } from '@technomanceer/motion-core/frame';import { createSvgMotion, easings } from '@technomanceer/motion-core/svg-motion';";
   // Export keeps the original eager call (the CLI waits for readiness itself). In the app preview
   // the component iframes may still be loading, so the first frame waits for __MOTION_READY__.
   const firstFrame = 'window.__onFrame__({frame:0,time:0,progress:0,fps:composition.fps,totalFrames:composition.totalFrames,seed:0});';
@@ -439,10 +751,10 @@ export async function compositionToMotionHtml(input, options = {}) {
     initialFrame = `window.__MOTION_READY__.then(()=>{${firstFrame}});`;
     driveInit = `<script>window.__MOTION_DRIVEN__=true;window.__MOTION__={fps:${composition.fps},totalFrames:${Math.ceil(composition.duration * composition.fps)},seed:1,frame:0,time:0,progress:0};</script>`;
     const frame = await inlineCoreModule(options.coreRoot, 'design-system/frame.js', '__motionFrameModule', ['createMotionDriver']);
-    const svg = await inlineCoreModule(options.coreRoot, 'design-system/svg-motion.js', '__motionSvgModule', ['createSvgMotion']);
-    moduleImports = `${frame}${svg}const {createMotionDriver}=__motionFrameModule;const {createSvgMotion}=__motionSvgModule;`;
+    const svg = await inlineCoreModule(options.coreRoot, 'design-system/svg-motion.js', '__motionSvgModule', ['createSvgMotion', 'easings']);
+    moduleImports = `${frame}${svg}const {createMotionDriver}=__motionFrameModule;const {createSvgMotion,easings}=__motionSvgModule;`;
   }
-  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' http://127.0.0.1:*; frame-src data:; connect-src 'none'"><title>${escText(composition.title)}</title>${driveInit}<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:${escAttr(composition.backgroundColor)}}svg{display:block;width:100vw;height:100vh;font-family:Geist,Arial,sans-serif}iframe{display:block;background:transparent}</style></head><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${composition.width} ${composition.height}" role="img" aria-label="${escAttr(composition.title)}" data-motion-composition="${escAttr(composition.id)}"><defs>${defs.join('')}</defs><rect width="${composition.width}" height="${composition.height}" fill="${escAttr(composition.backgroundColor)}"/>${sceneMarkup.join('')}</svg><script>${normalizer}</script><script type="module">${moduleImports}const composition={fps:${composition.fps},totalFrames:${Math.ceil(composition.duration * composition.fps)},duration:${composition.duration}};const timeline=${JSON.stringify(manifest.timeline)};const svgMotion=createSvgMotion(document.querySelector('svg'),timeline);const frameMetadata=${JSON.stringify(frameMetadata)};const componentFrames=${JSON.stringify(componentFrames)};window.__MOTION_READY__=Promise.all([document.fonts.ready,...Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(frame=>new Promise(resolve=>{const started=Date.now();const check=()=>{if(typeof frame.contentWindow?.__onFrame__==='function'||Date.now()-started>5000)resolve();else setTimeout(check,10)};check()}))]);window.__onFrame__=async(...args)=>{const state=window.__normalizeMotionFrameArgs(...args);const driver=createMotionDriver({frame:state.frame,time:state.time,fps:state.fps,totalFrames:state.totalFrames,seed:state.seed});svgMotion.seek(state);for(const scene of document.querySelectorAll('[data-motion-scene]')){const t=driver.t;const active=t>=Number(scene.dataset.sceneStart)&&t<=Number(scene.dataset.sceneEnd);scene.style.visibility=active?'visible':'hidden'}for(const meta of frameMetadata){const group=document.querySelector('[data-motion-layer="'+meta.index+'"]');if(!group)continue;const t=driver.t;const active=t>=meta.sceneStart&&t<=meta.sceneEnd&&t>=meta.layerStart&&t<=meta.layerEnd;group.style.visibility=active?'visible':'hidden'}await Promise.all(Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(async(frame)=>{const child=frame.contentWindow;if(typeof child?.__onFrame__!=='function')throw new Error('MOTION Core component frame callback indisponível.');await child.__onFrame__(state)}));window.__MOTION_STATE__={...state,time:driver.t,components:componentFrames.length}};${initialFrame}</script></body></html>`;
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' http://127.0.0.1:*; frame-src data:; connect-src 'none'"><title>${escText(composition.title)}</title>${driveInit}<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:${escAttr(composition.backgroundColor)}}svg{display:block;width:100vw;height:100vh;font-family:Geist,Arial,sans-serif}iframe{display:block;background:transparent}</style></head><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${composition.width} ${composition.height}" role="img" aria-label="${escAttr(composition.title)}" data-motion-composition="${escAttr(composition.id)}"><defs>${defs.join('')}</defs><rect width="${composition.width}" height="${composition.height}" fill="${escAttr(composition.backgroundColor)}"/>${sceneMarkup.join('')}</svg><script>${normalizer}</script><script type="module">${moduleImports}const composition={fps:${composition.fps},totalFrames:${Math.ceil(composition.duration * composition.fps)},duration:${composition.duration}};const timeline=${JSON.stringify(manifest.timeline)};const svgMotion=createSvgMotion(document.querySelector('svg'),timeline);const motionTimelineRuntime=${motionTimelineRuntime.toString()};const runtimeSpec=${JSON.stringify(runtimeSpec)};let motionTimeline=null;const frameMetadata=${JSON.stringify(frameMetadata)};const componentFrames=${JSON.stringify(componentFrames)};window.__MOTION_READY__=Promise.all([document.fonts.ready,...Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(frame=>new Promise(resolve=>{const started=Date.now();const check=()=>{if(typeof frame.contentWindow?.__onFrame__==='function'||Date.now()-started>5000)resolve();else setTimeout(check,10)};check()}))]);window.__onFrame__=async(...args)=>{const state=window.__normalizeMotionFrameArgs(...args);const driver=createMotionDriver({frame:state.frame,time:state.time,fps:state.fps,totalFrames:state.totalFrames,seed:state.seed});svgMotion.seek(state);if(!motionTimeline){await document.fonts.ready;motionTimeline=motionTimelineRuntime(document.querySelector('svg'),runtimeSpec,easings)}motionTimeline.seek(driver.t);for(const scene of document.querySelectorAll('[data-motion-scene]')){const t=driver.t;const active=t>=Number(scene.dataset.sceneStart)&&t<=Number(scene.dataset.sceneEnd);scene.style.visibility=active?'visible':'hidden'}for(const meta of frameMetadata){const group=document.querySelector('[data-motion-layer="'+meta.index+'"]');if(!group)continue;const t=driver.t;const active=t>=meta.sceneStart&&t<=meta.sceneEnd&&t>=meta.layerStart&&t<=meta.layerEnd;group.style.visibility=active?'visible':'hidden'}await Promise.all(Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(async(frame)=>{const child=frame.contentWindow;if(typeof child?.__onFrame__!=='function')throw new Error('MOTION Core component frame callback indisponível.');await child.__onFrame__(state)}));window.__MOTION_STATE__={...state,time:driver.t,components:componentFrames.length}};${initialFrame}</script></body></html>`;
   manifest.sha256 = createHash('sha256').update(html).digest('hex');
   return { html, manifest };
 }

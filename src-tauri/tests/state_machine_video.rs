@@ -37,6 +37,7 @@ async fn test_state_machine_educational_video() {
         agent_id: None,
         agent_model: None,
         agent_run_id: None,
+        approved_assets: vec![],
     };
 
     println!("Generating plan for state machine educational video...");

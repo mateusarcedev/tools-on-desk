@@ -95,6 +95,7 @@ fn test_remotion_export() {
             references_used: vec![],
             version: "1.0".to_string(),
         },
+        brief_fidelity: Default::default(),
     };
 
     // Convert to composition

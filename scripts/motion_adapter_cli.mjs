@@ -10,15 +10,22 @@ if (!runtimeRoot || !action) {
 
 if (action === 'composition') {
   if (!inputPath || !outputPath || !manifestPath) throw new Error('composition requer source.json, composition.html e manifest.json.');
-  const input = JSON.parse(await readFile(inputPath, 'utf8'));
-  const source = input.source ?? input;
-  const composition = source.scene_graph ?? source.composition ?? source;
-  const { html, manifest } = await compositionToMotionHtml(composition, {
-    coreRoot: runtimeRoot,
-    assetRoot: assetRootPath,
-    assetRoots: input.asset_roots,
-    assets: input.assets ?? source.assets ?? [],
-  });
+  let input, source, composition, html, manifest;
+  try {
+    input = JSON.parse(await readFile(inputPath, 'utf8'));
+    source = input.source ?? input;
+    composition = source.scene_graph ?? source.composition ?? source;
+    ({ html, manifest } = await compositionToMotionHtml(composition, {
+      coreRoot: runtimeRoot,
+      assetRoot: assetRootPath,
+      assetRoots: input.asset_roots,
+      assets: input.assets ?? source.assets ?? [],
+    }));
+  } catch (error) {
+    // One readable line (`[CODE] message`) instead of a Node stack trace; the app shows it to the user.
+    process.stderr.write(`[${error?.code ?? 'ADAPTER_ERROR'}] ${String(error?.message ?? error)}\n`);
+    process.exit(1);
+  }
   await writeFile(outputPath, html, { encoding: 'utf8', flag: 'wx' });
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2), { encoding: 'utf8', flag: 'wx' });
   process.stdout.write(JSON.stringify({ status: 'PASS', html: path.resolve(outputPath), manifest: path.resolve(manifestPath), layers: manifest.layerIds.length }) + '\n');

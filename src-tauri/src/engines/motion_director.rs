@@ -16,6 +16,38 @@ pub struct MotionDirectorPlan {
     pub scenes: Vec<ScenePlan>,
     pub audio: Option<AudioPlan>,
     pub metadata: PlanMetadata,
+    /// What came from the user vs. what the planner proposed (M16). Defaulted for old plans.
+    #[serde(default)]
+    pub brief_fidelity: BriefFidelity,
+}
+
+/// Separates user facts from creative suggestions so nothing commercial is invented as a fact.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct BriefFidelity {
+    /// Facts taken verbatim from the briefing.
+    #[serde(default)]
+    pub facts_used: Vec<String>,
+    /// Creative proposals NOT provided by the user (need approval).
+    #[serde(default)]
+    pub suggestions: Vec<String>,
+    /// Information the planner needs from the user.
+    #[serde(default)]
+    pub open_questions: Vec<String>,
+    /// Assets the planner would like but that are not approved yet.
+    #[serde(default)]
+    pub asset_requests: Vec<String>,
+    /// On-screen claims (prices, discounts, numbers, guarantees...) not found in the briefing,
+    /// detected after planning. Must be empty or explicitly approved before composing.
+    #[serde(default)]
+    pub unverified_claims: Vec<UnverifiedClaim>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UnverifiedClaim {
+    pub scene_id: String,
+    pub layer_id: String,
+    pub text: String,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,6 +304,33 @@ pub struct StylePlan {
 pub struct AnimationPlan {
     pub tracks: Vec<AnimationTrack>,
     pub preset: Option<String>, // "fade_in", "slide_up", "zoom_in", "bounce", "typewriter", etc.
+    /// Exit animation at the end of the layer (fade_out, slide_*_out, zoom_out).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<ExitPlan>,
+    /// Kinetic typography for text layers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_animation: Option<TextAnimationPlan>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExitPlan {
+    pub effect: String,
+    #[serde(default)]
+    pub duration_sec: Option<f32>,
+    #[serde(default)]
+    pub easing: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TextAnimationPlan {
+    pub mode: String,   // words | chars | lines
+    pub effect: String, // rise | fade | pop | type
+    #[serde(default)]
+    pub stagger_sec: Option<f32>,
+    #[serde(default)]
+    pub duration_sec: Option<f32>,
+    #[serde(default)]
+    pub easing: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,8 +395,33 @@ impl MotionDirector {
         }
     }
 
-    /// Generate a complete motion design plan from a briefing
+    /// Generate a complete motion design plan from a briefing, then audit it against the
+    /// briefing: on-screen commercial claims the user never gave are listed in
+    /// `brief_fidelity.unverified_claims` (the UI blocks composition until they are resolved).
     pub async fn generate_plan(
+        &self,
+        app_data_dir: &Path,
+        briefing: &MotionBriefing,
+    ) -> AppResult<MotionDirectorPlan> {
+        let mut plan = self.generate_plan_unaudited(app_data_dir, briefing).await?;
+        let briefing_text = format!(
+            "{} {} {} {}",
+            briefing.prompt,
+            briefing.title.clone().unwrap_or_default(),
+            briefing.brand_identity.clone().unwrap_or_default(),
+            briefing.audience.clone().unwrap_or_default()
+        );
+        plan.brief_fidelity.unverified_claims =
+            crate::engines::motion_fidelity::audit_claims(&plan, &briefing_text);
+        if plan.metadata.generator != "local_fallback" {
+            if let Some(g) = crate::engines::motion_skills::director_guidance() {
+                plan.metadata.skills_used.push(g.id());
+            }
+        }
+        Ok(plan)
+    }
+
+    async fn generate_plan_unaudited(
         &self,
         app_data_dir: &Path,
         briefing: &MotionBriefing,
@@ -468,7 +552,9 @@ OUTPUT FORMAT: You MUST return ONLY valid JSON matching this exact schema:
             "tracks": [
               {{"property": "string", "keyframes": [{{"time": number, "value": number|string}}, ...], "easing": "string"}}, ...
             ],
-            "preset": "string|null"
+            "preset": "string|null",
+            "exit": {{"effect": "fade_out|slide_up_out|slide_down_out|slide_left_out|slide_right_out|zoom_out", "duration_sec": number, "easing": "string"}}|null,
+            "text_animation": {{"mode": "words|chars|lines", "effect": "rise|fade|pop|type", "stagger_sec": number, "duration_sec": number, "easing": "string"}}|null
           }}|null,
           "z_index": number
         }}, ...
@@ -489,8 +575,42 @@ OUTPUT FORMAT: You MUST return ONLY valid JSON matching this exact schema:
     "skills_used": ["string", ...],
     "references_used": ["string", ...],
     "version": "1.0"
+  }},
+  "brief_fidelity": {{
+    "facts_used": ["exact facts copied from the briefing", ...],
+    "suggestions": ["creative proposals that the user did NOT provide", ...],
+    "open_questions": ["information you need from the user", ...],
+    "asset_requests": ["image/audio you would use if the user approves one", ...]
   }}
 }}
+
+FIDELITY TO THE BRIEFING (mandatory):
+- On-screen text may only state facts present in the BRIEFING below. NEVER invent prices, discounts,
+  percentages, free shipping, products, product names, benefits, guarantees, statistics, dates or
+  testimonials. If the briefing does not give an offer, do not create one.
+- When information is missing, use neutral copy (brand name, the user's own words, a generic call to
+  action without promises) and list what is missing in brief_fidelity.open_questions.
+- Every creative choice that is not in the briefing (palette, slogan, tone) goes to
+  brief_fidelity.suggestions. Copy each briefing fact you used into brief_fidelity.facts_used.
+
+ASSETS (mandatory):
+- asset_id may only be one of the APPROVED ASSETS ids listed below. Never invent ids or paths.
+- If a scene would need a picture that is not approved, do not create an image layer: describe it in
+  brief_fidelity.asset_requests and use typography/shapes/icons instead.
+- audio.tracks[].asset_path must be the id of an APPROVED audio asset, otherwise "audio": null.
+
+RENDERABLE MOTION VOCABULARY (only these are rendered; anything else is reported as unsupported):
+- animation.preset (entrance): fade_in, slide_up, slide_down, slide_left, slide_right, zoom_in,
+  scale_in, bounce, spring, wipe, pulse, typewriter.
+- animation.tracks[].property: x, y, scale, rotation, opacity (numeric keyframes, ≥2 per track;
+  x/y are absolute 0..1 canvas positions, scale absolute, rotation degrees, opacity 0..1).
+- animation.exit.effect: fade_out, slide_up_out, slide_down_out, slide_left_out, slide_right_out, zoom_out.
+- animation.text_animation (text layers): mode words|chars|lines, effect rise|fade|pop|type.
+- easing: linear, ease_in, ease_out, ease_in_out, spring, bounce.
+- scene transition_in/out.type: fade, zoom, slide (direction left|right|up|down), wipe (direction).
+- scene camera_movement: push_in, pull_out, pan_left, pan_right, tilt_up, tilt_down, drift, ken_burns, or null.
+Use them deliberately: kinetic typography for the key message, staggered entrances, a camera move
+per scene, transitions between scenes, exits before the next beat. Avoid static cards.
 
 CONSTRAINTS:
 1. ALL numeric values must be valid numbers (not strings)
@@ -498,14 +618,15 @@ CONSTRAINTS:
 3. Transform values (x,y,width,height) are 0.0-1.0 relative
 4. Layer start_time and duration_sec are in seconds
 5. Animation keyframe time is 0.0-1.0 relative to layer duration
-6. Use Geist for primary_font, Geist Mono for secondary_font
-7. Mint accent color: #15F5BA
-8. Dark background: #0B0F10
-9. Surface: #141A1C
+6. Use the brand typography/colors given in the briefing. If none is given, propose a palette and
+   list it in brief_fidelity.suggestions (do not present it as the client's brand).
+7. Scenes must not overlap: scene start_time = previous start_time + duration_sec
+8. Each layer's start_time + duration_sec must fit inside its scene
+9. Vary composition, scale and focal point from scene to scene (no repeated title-card layout)
 10. Create MULTIPLE scenes (minimum 3, maximum 8)
 11. Each scene must have 2+ layers with different types
 12. Use skills knowledge for creative decisions
-13. Incorporate user references as actual layers (images, screenshots, etc.)
+13. Incorporate APPROVED assets as real layers; never reference unapproved files
 14. NO markdown, NO explanation - ONLY the JSON object
 
 BRIEFING:
@@ -524,6 +645,9 @@ SKILLS AVAILABLE:
 REFERENCES:
 {references_summary}
 
+APPROVED ASSETS (the only valid asset_id values):
+{approved_summary}
+{skill_guidance}
 Generate a professional motion design plan now."#,
             prompt = briefing.prompt,
             project_type = briefing.project_type,
@@ -535,6 +659,19 @@ Generate a professional motion design plan now."#,
             brand = briefing.brand_identity.clone().unwrap_or_default(),
             skills_summary = skills_summary,
             references_summary = references_summary,
+            approved_summary = if briefing.approved_assets.is_empty() {
+                "(none — do not create image/screenshot/video layers or audio)".to_string()
+            } else {
+                briefing
+                    .approved_assets
+                    .iter()
+                    .map(|a| format!("- id \"{}\" · {} · {}", a.id, a.kind, a.name))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            },
+            skill_guidance = crate::engines::motion_skills::director_guidance()
+                .map(|g| g.prompt_block())
+                .unwrap_or_default(),
         )
     }
 
@@ -737,6 +874,15 @@ Generate a professional motion design plan now."#,
             project,
             scenes,
             audio: None,
+            brief_fidelity: BriefFidelity {
+                facts_used: vec![briefing.prompt.clone()],
+                suggestions: vec![
+                    "Plano local (sem IA): estrutura de cenas, paleta e movimentos são sugestões genéricas.".into(),
+                ],
+                open_questions: vec![],
+                asset_requests: vec![],
+                unverified_claims: vec![],
+            },
             metadata: PlanMetadata {
                 created_at: now,
                 generator: "local_fallback".to_string(),
@@ -844,7 +990,7 @@ Generate a professional motion design plan now."#,
                             "Entrada cinética do título principal com partículas ou brilho mint"
                                 .to_string(),
                         camera_movement: if has_camera_skill {
-                            Some("Dolly In Suave".to_string())
+                            Some("push_in".to_string())
                         } else {
                             None
                         },
@@ -858,7 +1004,7 @@ Generate a professional motion design plan now."#,
                             "Screenshot real da aplicação com zoom e pan simulado (Ken Burns)"
                                 .to_string(),
                         camera_movement: if has_camera_skill {
-                            Some("Pan Lateral + Zoom".to_string())
+                            Some("ken_burns".to_string())
                         } else {
                             None
                         },
@@ -871,7 +1017,7 @@ Generate a professional motion design plan now."#,
                         visual_cue: "Cards animados em cascade/stagger com ícones e métricas"
                             .to_string(),
                         camera_movement: if has_3d_skill {
-                            Some("Parallax em camadas".to_string())
+                            Some("drift".to_string())
                         } else {
                             None
                         },
@@ -903,7 +1049,7 @@ Generate a professional motion design plan now."#,
                         visual_cue: "Screen recording ou mockup animado com setas indicativas"
                             .to_string(),
                         camera_movement: if has_camera_skill {
-                            Some("Pan Rápido".to_string())
+                            Some("pan_left".to_string())
                         } else {
                             None
                         },
@@ -926,7 +1072,7 @@ Generate a professional motion design plan now."#,
                         visual_cue: "Gradiente animado + partículas sutis + silhueta do logo"
                             .to_string(),
                         camera_movement: if has_camera_skill {
-                            Some("Slow Dolly".to_string())
+                            Some("push_in".to_string())
                         } else {
                             None
                         },
@@ -965,7 +1111,7 @@ Generate a professional motion design plan now."#,
                         description: "Walkthrough da solução passo a passo".to_string(),
                         visual_cue: "Interface real animada com callouts e setas".to_string(),
                         camera_movement: if has_camera_skill {
-                            Some("Pan Guiado".to_string())
+                            Some("pan_right".to_string())
                         } else {
                             None
                         },
@@ -1167,6 +1313,8 @@ Generate a professional motion design plan now."#,
                             },
                         ],
                         preset: Some("zoom_in".to_string()),
+                        exit: None,
+                        text_animation: None,
                     }),
                     z_index: 10 + ref_idx as i32,
                     component_type: None,
@@ -1227,7 +1375,7 @@ Generate a professional motion design plan now."#,
             layers.push(self.create_text_layer(
                 &format!("cta-{}", scene_idx),
                 "Call to Action",
-                "BAIXE AGORA",
+                "Saiba mais",
                 0.5,
                 config.duration - 0.5,
                 TransformPlan {
@@ -1264,12 +1412,14 @@ Generate a professional motion design plan now."#,
                 true,
             ));
 
-            if has_logo_anim || has_brand {
+            // Brand text only when the user named the brand (title); the app name is never used.
+            let brand_text = briefing.title.clone().filter(|t| !t.trim().is_empty());
+            if let (true, Some(brand_text)) = (has_logo_anim || has_brand, brand_text) {
                 layers.push(LayerPlan {
                     id: format!("logo-{}", scene_idx),
                     layer_type: LayerType::Text,
-                    name: "Logo ToolsOnDesk".to_string(),
-                    content: "ToolsOnDesk".to_string(),
+                    name: "Marca".to_string(),
+                    content: brand_text,
                     asset_id: None,
                     start_time: 0.3,
                     duration_sec: config.duration - 0.3,
@@ -1340,6 +1490,8 @@ Generate a professional motion design plan now."#,
                             },
                         ],
                         preset: Some("spring".to_string()),
+                        exit: None,
+                        text_animation: None,
                     }),
                     z_index: 50,
                     component_type: None,
@@ -1424,6 +1576,8 @@ Generate a professional motion design plan now."#,
                         easing: "spring".to_string(),
                     }],
                     preset: Some("scale_in".to_string()),
+                    exit: None,
+                    text_animation: None,
                 }),
                 z_index: 5,
                 component_type: None,
@@ -1478,6 +1632,18 @@ Generate a professional motion design plan now."#,
                     },
                 ],
                 preset: Some("slide_up".to_string()),
+                exit: Some(ExitPlan {
+                    effect: "fade_out".into(),
+                    duration_sec: Some(0.35),
+                    easing: Some("ease_in".into()),
+                }),
+                text_animation: Some(TextAnimationPlan {
+                    mode: "words".into(),
+                    effect: "rise".into(),
+                    stagger_sec: Some(0.08),
+                    duration_sec: Some(0.5),
+                    easing: Some("ease_out".into()),
+                }),
             })
         } else {
             Some(AnimationPlan {
@@ -1496,6 +1662,8 @@ Generate a professional motion design plan now."#,
                     easing: "ease_in_out".to_string(),
                 }],
                 preset: Some("fade_in".to_string()),
+                exit: None,
+                text_animation: None,
             })
         };
 
@@ -1588,6 +1756,8 @@ Generate a professional motion design plan now."#,
                         },
                     ],
                     preset: Some("slide_right".to_string()),
+                    exit: None,
+                    text_animation: None,
                 })
             } else {
                 Some(AnimationPlan {
@@ -1606,6 +1776,8 @@ Generate a professional motion design plan now."#,
                         easing: "ease_in_out".to_string(),
                     }],
                     preset: Some("fade_in".to_string()),
+                    exit: None,
+                    text_animation: None,
                 })
             },
             z_index: 15,
@@ -1669,6 +1841,71 @@ Generate a professional motion design plan now."#,
 
     /// Convert MotionDirectorPlan to MotionComposition for rendering
     pub fn plan_to_composition(&self, plan: &MotionDirectorPlan) -> MotionComposition {
+        use crate::engines::motion_fidelity as fid;
+        let mut f = fid::Fidelity::default();
+        let scenes = plan
+            .scenes
+            .iter()
+            .map(|s| {
+                let mut layers = vec![];
+                for l in &s.layers {
+                    match l.layer_type {
+                        LayerType::Group | LayerType::Audio => {
+                            f.note(
+                                "layer",
+                                &l.id,
+                                &format!("camada {:?} \"{}\"", l.layer_type, l.name),
+                                "unsupported",
+                                "Tipo de camada não renderizável pelo MOTION adapter; omitida da composição.",
+                            );
+                        }
+                        _ => layers.push(self.layer_plan_to_layer(l, &mut f)),
+                    }
+                }
+                MotionScene {
+                    id: s.id.clone(),
+                    title: s.title.clone(),
+                    start_time: s.start_time,
+                    duration_sec: s.duration_sec,
+                    layers,
+                    transition_in: fid::map_transition(&s.id, "transição de entrada", s.transition_in.as_ref(), s.duration_sec, &mut f),
+                    transition_out: fid::map_transition(&s.id, "transição de saída", s.transition_out.as_ref(), s.duration_sec, &mut f),
+                    camera: fid::map_camera(s, &mut f),
+                }
+            })
+            .collect();
+        let audio_track = plan.audio.as_ref().and_then(|a| {
+            let track = a.tracks.first()?;
+            if a.tracks.len() > 1 {
+                f.note(
+                    "audio",
+                    &track.id,
+                    "múltiplas faixas de áudio",
+                    "unsupported",
+                    "A exportação mixa apenas a primeira faixa.",
+                );
+            }
+            if track.fade_in_sec > 0.0 || track.fade_out_sec > 0.0 || track.start_time > 0.0 {
+                f.note(
+                    "audio",
+                    &track.id,
+                    "fade/offset de áudio",
+                    "unsupported",
+                    "Fade e início deslocado do áudio ainda não são aplicados na exportação.",
+                );
+            }
+            // Effective gain = track × master, applied by the managed FFmpeg at export.
+            let gain = track.volume * a.master_volume;
+            Some(MotionAudioTrack {
+                file_path: track.asset_path.clone(),
+                volume: if gain.is_finite() {
+                    gain.clamp(0.0, 1.0)
+                } else {
+                    1.0
+                },
+                loop_audio: track.loop_audio,
+            })
+        });
         MotionComposition {
             id: format!("motion-{}", uuid::Uuid::new_v4().simple()),
             title: plan.project.title.clone(),
@@ -1677,42 +1914,21 @@ Generate a professional motion design plan now."#,
             fps: plan.project.fps,
             duration_sec: plan.project.duration_sec,
             background_color: plan.project.background_color.clone(),
-            scenes: plan
-                .scenes
-                .iter()
-                .map(|s| MotionScene {
-                    id: s.id.clone(),
-                    title: s.title.clone(),
-                    start_time: s.start_time,
-                    duration_sec: s.duration_sec,
-                    layers: s
-                        .layers
-                        .iter()
-                        .map(|l| self.layer_plan_to_layer(l))
-                        .collect(),
-                })
-                .collect(),
-            audio_track: plan.audio.as_ref().and_then(|a| {
-                let track = a.tracks.first()?;
-                // Effective gain = track × master, applied by the managed FFmpeg at export.
-                let gain = track.volume * a.master_volume;
-                Some(MotionAudioTrack {
-                    file_path: track.asset_path.clone(),
-                    volume: if gain.is_finite() {
-                        gain.clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    },
-                    loop_audio: track.loop_audio,
-                })
-            }),
+            scenes,
+            audio_track,
+            fidelity: f.notes,
         }
     }
 
-    fn layer_plan_to_layer(&self, plan: &LayerPlan) -> MotionLayer {
+    fn layer_plan_to_layer(
+        &self,
+        plan: &LayerPlan,
+        f: &mut crate::engines::motion_fidelity::Fidelity,
+    ) -> MotionLayer {
+        use crate::engines::motion_fidelity as fid;
         let resolved = resolve_component_type(plan);
         if let Some(diagnostic) = &resolved.diagnostic {
-            eprintln!("[motion-director] camada {}: {}", plan.id, diagnostic);
+            f.note("layer", &plan.id, "componente", "approximated", diagnostic);
         }
         let comp_type = resolved.id;
 
@@ -1728,6 +1944,60 @@ Generate a professional motion design plan now."#,
             LayerType::Chart => "chart".to_string(),
             LayerType::Group => "group".to_string(),
             LayerType::Audio => "audio".to_string(),
+        };
+        let is_text = matches!(plan.layer_type, LayerType::Text);
+
+        // Entrance: the preset alone is enough (tracks are separate). Timing is relative to the
+        // layer start; the adapter adds the layer start itself.
+        let animation = plan.animation.as_ref().and_then(|anim| {
+            let preset = anim.preset.as_deref()?.trim();
+            if preset.is_empty() || preset == "none" {
+                return None;
+            }
+            if !fid::ENTRANCE_PRESETS.contains(&preset) {
+                f.note(
+                    "layer",
+                    &plan.id,
+                    &format!("entrada {preset}"),
+                    "unsupported",
+                    "Preset de entrada sem efeito correspondente no MOTION Core.",
+                );
+                return None;
+            }
+            if preset == "glow" {
+                f.note(
+                    "layer",
+                    &plan.id,
+                    "entrada glow",
+                    "approximated",
+                    "O MOTION Core 1.1.1 não tem glow; realizado como fade.",
+                );
+            }
+            let easing = anim
+                .tracks
+                .first()
+                .map(|t| t.easing.as_str())
+                .unwrap_or("ease_out");
+            Some(MotionAnimation {
+                effect: preset.to_string(),
+                easing: match fid::map_easing(easing, "layer", &plan.id, f).as_str() {
+                    e @ ("linear" | "ease_in" | "ease_out" | "ease_in_out" | "spring"
+                    | "bounce") => e.to_string(),
+                    _ => "ease_in_out".to_string(),
+                },
+                duration_sec: (plan.duration_sec * 0.35)
+                    .clamp(0.2, 0.9)
+                    .min(plan.duration_sec),
+                delay_sec: 0.0,
+            })
+        });
+        let (tracks, exit, text_animation) = match plan.animation.as_ref() {
+            Some(anim) => (
+                fid::map_tracks(&plan.id, anim, f),
+                fid::map_exit(&plan.id, anim, plan.duration_sec, f),
+                fid::map_text_animation(&plan.id, is_text, anim, f),
+            ),
+            None => (vec![], None, None),
         };
 
         MotionLayer {
@@ -1750,15 +2020,10 @@ Generate a professional motion design plan now."#,
             font_family: plan.style.font_family.clone(),
             font_weight: plan.style.font_weight.clone(),
             text_align: plan.style.text_align.clone(),
-            animation: plan.animation.as_ref().and_then(|anim| {
-                let preset = anim.preset.clone().unwrap_or_else(|| "fade_in".to_string());
-                anim.tracks.first().map(|t| MotionAnimation {
-                    effect: preset,
-                    easing: t.easing.clone(),
-                    duration_sec: plan.duration_sec * 0.5,
-                    delay_sec: plan.start_time,
-                })
-            }),
+            animation,
+            tracks,
+            exit,
+            text_animation,
             z_index: plan.z_index,
             background_color: plan.style.background_color.clone(),
             border_radius: plan.style.border_radius,
@@ -1821,6 +2086,10 @@ pub struct MotionBriefing {
     /// Id para cancelar a execução do agente (`cancel_agent_run`).
     #[serde(default)]
     pub agent_run_id: Option<String>,
+    /// Assets aprovados que o planejador pode referenciar. Preenchido pelo backend a partir do
+    /// armazenamento (nunca aceito do frontend).
+    #[serde(default, skip_deserializing)]
+    pub approved_assets: Vec<crate::engines::motion_fidelity::ApprovedAsset>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

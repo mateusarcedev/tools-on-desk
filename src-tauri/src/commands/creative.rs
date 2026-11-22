@@ -1056,6 +1056,9 @@ pub fn add_asset_to_motion_composition(
         gradient: None,
         shadow: None,
         component_data: None,
+        tracks: vec![],
+        exit: None,
+        text_animation: None,
     };
 
     if comp.scenes.is_empty() {
@@ -1065,6 +1068,9 @@ pub fn add_asset_to_motion_composition(
             start_time: 0.0,
             duration_sec: comp.duration_sec,
             layers: vec![layer],
+            transition_in: None,
+            transition_out: None,
+            camera: None,
         });
     } else {
         comp.scenes[0].layers.push(layer);
@@ -1082,8 +1088,12 @@ pub fn add_asset_to_motion_composition(
 #[tauri::command]
 pub async fn generate_motion_plan(
     _app: AppHandle,
+    db: State<'_, Db>,
     briefing: MotionBriefing,
 ) -> Result<String, AppError> {
+    let mut briefing = briefing;
+    // Only assets really registered in the app storage may be referenced by the planner.
+    briefing.approved_assets = approved_motion_assets(&db)?;
     let app_data_dir = crate::utils::PathManager::app_root_dir();
     let director = MotionDirector::new();
     let plan = director.generate_plan(&app_data_dir, &briefing).await?;
@@ -1091,13 +1101,90 @@ pub async fn generate_motion_plan(
         .map_err(|e| AppError::Internal(format!("Failed to serialize plan: {}", e)))
 }
 
+/// Approved assets the planner/composer may reference (registered in the app storage).
+fn approved_motion_assets(
+    db: &Db,
+) -> Result<Vec<crate::engines::motion_fidelity::ApprovedAsset>, AppError> {
+    Ok(db
+        .list_creative_assets(None)?
+        .iter()
+        .filter(|a| matches!(a.asset_type.as_str(), "image" | "audio" | "video"))
+        .map(crate::engines::motion_fidelity::ApprovedAsset::from_registered)
+        .collect())
+}
+
+#[derive(serde::Serialize)]
+pub struct MotionAssetAudit {
+    pub pendencies: Vec<crate::engines::motion_fidelity::AssetPendency>,
+    pub approved: Vec<crate::engines::motion_fidelity::ApprovedAsset>,
+}
+
+/// Lists layers/audio that need an approved asset before the composition can be built.
 #[tauri::command]
-pub fn convert_plan_to_composition(plan_json: String) -> Result<String, AppError> {
+pub fn audit_motion_plan_assets(
+    db: State<'_, Db>,
+    plan_json: String,
+) -> Result<MotionAssetAudit, AppError> {
     let plan: crate::engines::motion_director::MotionDirectorPlan =
         serde_json::from_str(&plan_json)
             .map_err(|e| AppError::InvalidInput(format!("Invalid plan JSON: {}", e)))?;
+    let approved = approved_motion_assets(&db)?;
+    Ok(MotionAssetAudit {
+        pendencies: crate::engines::motion_fidelity::audit_plan_assets(&plan, &approved),
+        approved,
+    })
+}
+
+/// Builds the editable composition. Refuses (`[ASSET_PENDING]`) while any required asset is
+/// missing, so a composition never claims an image/audio that is not really there.
+#[tauri::command]
+pub fn convert_plan_to_composition(
+    db: State<'_, Db>,
+    plan_json: String,
+) -> Result<String, AppError> {
+    let mut plan: crate::engines::motion_director::MotionDirectorPlan =
+        serde_json::from_str(&plan_json)
+            .map_err(|e| AppError::InvalidInput(format!("Invalid plan JSON: {}", e)))?;
+    let approved = approved_motion_assets(&db)?;
+    let pending = crate::engines::motion_fidelity::audit_plan_assets(&plan, &approved);
+    if !pending.is_empty() {
+        let names = pending
+            .iter()
+            .map(|p| format!("{} ({})", p.layer_name, p.reason))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(AppError::Creative(format!(
+            "[ASSET_PENDING] {} pendência(s) de asset antes da composição: {names}",
+            pending.len()
+        )));
+    }
+    crate::engines::motion_fidelity::bind_approved_assets(&mut plan, &approved);
     let director = MotionDirector::new();
     let composition = director.plan_to_composition(&plan);
     serde_json::to_string(&composition)
         .map_err(|e| AppError::Internal(format!("Failed to serialize composition: {}", e)))
+}
+
+#[derive(serde::Serialize)]
+pub struct MotionSkillStatus {
+    pub available: bool,
+    pub name: String,
+    pub version: Option<String>,
+    pub sha256: Option<String>,
+    pub package: Option<String>,
+}
+
+/// Which official MOTION Studio Skill the planner really uses (hash-verified in the runtime).
+#[tauri::command]
+pub fn motion_studio_skill_status() -> Result<MotionSkillStatus, AppError> {
+    let guidance = crate::engines::motion_skills::director_guidance();
+    Ok(MotionSkillStatus {
+        available: guidance.is_some(),
+        name: "motion-director".into(),
+        version: guidance.as_ref().map(|g| g.version.clone()),
+        sha256: guidance.as_ref().map(|g| g.sha256.clone()),
+        package: guidance
+            .as_ref()
+            .map(|_| format!("{}@1.1.1", crate::engines::motion_skills::SKILLS_PACKAGE)),
+    })
 }

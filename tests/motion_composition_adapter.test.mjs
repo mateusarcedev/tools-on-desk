@@ -207,6 +207,49 @@ test('adapter CLI preview action reports PASS with the used components and FAIL 
   }
 });
 
+test('adapter CLI composition action prints one readable [CODE] line on failure, not a stack trace', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'motion-cli-composition-'));
+  const exec = promisify(execFile);
+  try {
+    const input = path.join(root, 'in.json');
+    const bad = composition([layer('component', { id: 'c', component_type: 'invented-widget', component_data: {} })]);
+    await writeFile(input, JSON.stringify({ source: { scene_graph: bad }, assets: [], asset_roots: [] }));
+    await assert.rejects(exec(process.execPath, [path.resolve('scripts/motion_adapter_cli.mjs'), 'composition', coreRoot, input, path.join(root, 'o.html'), path.join(root, 'm.json')]), (error) => {
+      assert.equal(error.code, 1);
+      assert.match(error.stderr.trim(), /^\[UNSUPPORTED_COMPONENT\] /);
+      assert.doesNotMatch(error.stderr, /\n\s+at /, 'no stack trace');
+      return true;
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('every effect the local plan generator can emit is mappable (no offline plan fails at export)', async () => {
+  // fade_in, slide_up, slide_right, zoom_in, scale_in, spring: the presets used by MotionDirector.
+  for (const effect of ['fade_in', 'slide_up', 'slide_right', 'zoom_in', 'scale_in', 'spring']) {
+    const result = await compositionToMotionHtml(composition([
+      layer('text', { id: 'h', animation: { effect, easing: 'spring', duration_sec: 0.5, delay_sec: 0 } }),
+    ]), { coreRoot });
+    assert.equal(result.manifest.timeline.length, 1, effect);
+  }
+});
+
+test('slide_down/left/right map to the Core translate effect; move_* stays an explicit unsupported error', async () => {
+  for (const effect of ['slide_down', 'slide_left', 'slide_right']) {
+    const result = await compositionToMotionHtml(composition([
+      layer('text', { id: 'headline', animation: { effect, easing: 'ease_out', duration_sec: 0.5, delay_sec: 0 } }),
+    ]), { coreRoot });
+    const entry = result.manifest.timeline.find((t) => t.effect === 'translate');
+    assert.ok(entry, `${effect} produces a translate timeline entry`);
+    assert.notDeepEqual(entry.from, [0, 0]);
+    assert.deepEqual(entry.to, [0, 0]);
+  }
+  await assert.rejects(compositionToMotionHtml(composition([
+    layer('text', { id: 'x', animation: { effect: 'move_right', easing: 'linear', duration_sec: 0.5, delay_sec: 0 } }),
+  ]), { coreRoot }), (error) => error.code === 'UNSUPPORTED_ANIMATION' && /move_right/.test(error.message));
+});
+
 test('sanitizes inline SVG through MOTION Core and rejects active or remote content', async () => {
   const result = await compositionToMotionHtml(composition([
     layer('svg', { content: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M0 0L10 10" stroke="#15F5BA"/></svg>' }),

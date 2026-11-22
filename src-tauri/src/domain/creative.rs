@@ -356,6 +356,10 @@ pub struct MotionComposition {
     pub background_color: String,
     pub scenes: Vec<MotionScene>,
     pub audio_track: Option<MotionAudioTrack>,
+    /// How each creative instruction of the plan was handled (realized / approximated /
+    /// unsupported). Unsupported instructions are listed here, never silently dropped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fidelity: Vec<FidelityNote>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -365,6 +369,69 @@ pub struct MotionScene {
     pub start_time: f32,
     pub duration_sec: f32,
     pub layers: Vec<MotionLayer>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_in: Option<MotionSceneTransition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transition_out: Option<MotionSceneTransition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera: Option<MotionCamera>,
+}
+
+/// Keyframe of a layer track; `time` is 0..1 of the layer duration. Units: `x`/`y` absolute
+/// position relative to the canvas (same unit as `MotionLayer::x`), `scale` absolute scale,
+/// `rotation` absolute degrees, `opacity` 0..1 multiplier.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MotionKeyframe {
+    pub time: f32,
+    pub value: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MotionTrack {
+    pub property: String, // x | y | scale | rotation | opacity
+    pub keyframes: Vec<MotionKeyframe>,
+    pub easing: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MotionExit {
+    pub effect: String, // fade_out | slide_{up,down,left,right}_out | zoom_out
+    pub duration_sec: f32,
+    pub easing: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MotionTextAnimation {
+    pub mode: String,   // words | chars | lines
+    pub effect: String, // rise | fade | pop | type
+    pub stagger_sec: f32,
+    pub duration_sec: f32,
+    pub easing: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MotionSceneTransition {
+    /// fade | slide_{left,right,up,down} | zoom | wipe_{left,right,up,down}
+    pub kind: String,
+    pub duration_sec: f32,
+    pub easing: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MotionCamera {
+    /// push_in | pull_out | pan_left | pan_right | tilt_up | tilt_down | drift | ken_burns
+    pub kind: String,
+    pub intensity: f32,
+    pub easing: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FidelityNote {
+    pub scope: String, // "scene" | "layer" | "audio" | "project"
+    pub id: String,
+    pub instruction: String,
+    pub status: String, // "realized" | "approximated" | "unsupported"
+    pub detail: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -414,6 +481,12 @@ pub struct MotionLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<String>,
     pub animation: Option<MotionAnimation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<MotionTrack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<MotionExit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_animation: Option<MotionTextAnimation>,
     pub z_index: i32,
     // Extended style properties (from LayerPlan conversion)
     pub background_color: Option<String>,

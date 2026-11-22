@@ -1508,6 +1508,7 @@ mod tests {
             background_color: "#0B0F10".into(),
             scenes: vec![],
             audio_track: None,
+            fidelity: vec![],
         };
         let comp_json = serde_json::to_string(&comp).unwrap();
 
@@ -1609,9 +1610,16 @@ mod tests {
                     shadow: None,
                     component_type: None,
                     component_data: None,
+                    tracks: vec![],
+                    exit: None,
+                    text_animation: None,
                 }],
+                transition_in: None,
+                transition_out: None,
+                camera: None,
             }],
             audio_track: None,
+            fidelity: vec![],
         };
 
         let opts = crate::domain::RenderMotionOptions {
@@ -1919,6 +1927,7 @@ mod tests {
                 background_color: "#0B0F10".into(),
                 scenes: vec![],
                 audio_track: None,
+                fidelity: vec![],
             },
             assets: vec![MotionSourceAsset {
                 id: "logo".into(),

@@ -35,6 +35,7 @@ async fn test_real_asset_in_composition() {
         agent_id: None,
         agent_model: None,
         agent_run_id: None,
+        approved_assets: vec![],
     };
 
     let director = MotionDirector::new();

@@ -150,6 +150,8 @@ pub fn run() {
             commands::add_asset_to_motion_composition,
             commands::generate_motion_plan,
             commands::convert_plan_to_composition,
+            commands::audit_motion_plan_assets,
+            commands::motion_studio_skill_status,
             commands::get_migration_status,
             commands::run_migration,
             commands::dismiss_migration_prompt,
