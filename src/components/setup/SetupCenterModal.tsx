@@ -4,8 +4,6 @@ import { Button } from '../common/Button';
 import {
   DependencyInfo,
   DependencyInstallProgress,
-  MotionReadiness,
-  RenderProbe,
   SystemDiagnostics,
 } from '../../types/dependencies';
 import { TauriService } from '../../services/tauri';
@@ -35,26 +33,12 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
   const [installError, setInstallError] = useState<{ id: string; message: string; details?: string } | null>(null);
   const [copiedError, setCopiedError] = useState(false);
 
-  // Motion Studio per-component readiness (null outside the desktop app) and real render probe
-  const [motionReadiness, setMotionReadiness] = useState<MotionReadiness | null>(null);
-  const [probing, setProbing] = useState(false);
-  const [probeResult, setProbeResult] = useState<RenderProbe | null>(null);
-
-  const refreshMotionReadiness = async () => {
-    try {
-      setMotionReadiness(await TauriService.getMotionReadiness());
-    } catch {
-      setMotionReadiness(null);
-    }
-  };
-
   // Load diagnostics
   const runDiagnostics = async () => {
     setLoading(true);
     try {
       const diag = await TauriService.getSystemDiagnostics();
       setDiagnostics(diag);
-      await refreshMotionReadiness();
     } catch (e: any) {
       onShowToast('Falha ao executar diagnóstico do sistema', 'err');
     } finally {
@@ -144,20 +128,6 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
   const handleCancelInstall = async () => {
     if (installingDep) {
       await TauriService.cancelDependencyInstall(installingDep);
-    }
-  };
-
-  const handleProbeRender = async () => {
-    setProbing(true);
-    setProbeResult(null);
-    try {
-      const result = await TauriService.probeMotionRender();
-      setProbeResult(result);
-      await refreshMotionReadiness();
-    } catch (err: any) {
-      setProbeResult({ passed: false, message: err?.message || String(err) });
-    } finally {
-      setProbing(false);
     }
   };
 
@@ -285,18 +255,10 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
   const ffprobeInfo = diagnostics?.dependencies.find((d) => d.id === 'ffprobe');
   const ytdlpInfo = diagnostics?.dependencies.find((d) => d.id === 'yt-dlp');
   const libreOfficeInfo = diagnostics?.dependencies.find((d) => d.id === 'libreoffice');
-  const motionInfo = diagnostics?.dependencies.find((d) => d.id === 'motion-studio');
 
   const mediaReady = ffmpegInfo?.status === 'ready' && ffprobeInfo?.status === 'ready';
   const downloadReady = ytdlpInfo?.status === 'ready';
-  const motionReady = motionInfo?.status === 'ready';
-  // With the desktop backend, readiness comes from real per-component checks; otherwise fall back.
-  const allReady = motionReadiness ? motionReadiness.ready : motionReady && mediaReady;
-  // "Preparar" only helps when something can be downloaded/installed by the app; a blocked
-  // component (e.g. missing Linux system libraries) needs the user/administrator instead.
-  const needsPrepare = motionReadiness
-    ? motionReadiness.components.some((c) => c.status === 'missing' || c.status === 'incompatible')
-    : !motionReady;
+  const allReady = mediaReady && downloadReady;
 
   return (
     <div
@@ -722,89 +684,6 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
                     Instalar
                   </Button>
                 )}
-              </div>
-
-              {/* App-managed MOTION Studio runtime */}
-              <div
-                style={{
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--line)',
-                  borderRadius: 10,
-                  padding: 16,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 16,
-                }}
-              >
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <div style={{ fontWeight: 600, fontSize: '13.5px', color: 'var(--fg)' }}>
-                      MOTION Studio 1.1.1
-                    </div>
-                    {renderBadge(motionInfo?.status || 'not_installed')}
-                  </div>
-                  <div style={{ fontSize: '11.5px', color: 'var(--fg-dim)', marginTop: 4 }}>
-                    Motor local de frames, composição MP4, componentes e QA para o Creative Studio.
-                  </div>
-                  <div
-                    data-testid="motion-readiness"
-                    style={{
-                      fontSize: '11.5px',
-                      marginTop: 6,
-                      color: allReady ? 'var(--mint)' : 'var(--fg-dim)',
-                    }}
-                  >
-                    {allReady && 'Pronto para gerar vídeos.'}
-                    {allReady && motionReadiness?.renderProbe?.passed && ' Teste de renderização concluído.'}
-                    {!allReady && motionReadiness && 'Ainda não está pronto para gerar vídeos. Veja abaixo o que falta.'}
-                    {!allReady && !motionReadiness && motionReady && !mediaReady && 'O Motion Studio está pronto, mas falta o FFmpeg (acima) para gerar vídeos.'}
-                    {!allReady && !motionReadiness && !(motionReady && !mediaReady) && (motionInfo?.errorMessage
-                      || 'Não instalado. A preparação baixa uma única vez o ambiente de execução, os componentes, o navegador de renderização e o FFmpeg (cerca de 500 MB), verifica a integridade de cada arquivo e funciona offline depois disso. Não é preciso instalar Node.js, npm, FFmpeg nem Chromium.')}
-                  </div>
-                  {motionReadiness && (
-                    <ul data-testid="motion-components" style={{ listStyle: 'none', margin: '8px 0 0', padding: 0, display: 'grid', gap: 4 }}>
-                      {motionReadiness.components.map((c) => (
-                        <li key={c.id} data-testid={`motion-component-${c.id}`} style={{ fontSize: '11.5px', color: 'var(--fg-dim)' }}>
-                          <span style={{ color: c.status === 'ready' ? 'var(--mint)' : 'var(--fg)', fontWeight: 600 }}>
-                            {c.status === 'ready' ? '✓' : c.status === 'missing' ? '•' : '!'} {c.name}
-                          </span>
-                          {' — '}
-                          {c.detail}
-                          {c.status !== 'ready' && c.action ? ` ${c.action}` : ''}
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {probeResult && (
-                    <div data-testid="motion-probe" style={{ fontSize: '11.5px', marginTop: 6, color: probeResult.passed ? 'var(--mint)' : 'var(--fg)' }}>
-                      {probeResult.passed ? '✓ ' : '! '}{probeResult.message}
-                    </div>
-                  )}
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  {allReady && (
-                    <Button size="sm" variant="secondary" disabled={probing || !!installingDep} onClick={handleProbeRender}>
-                      {probing ? 'Testando...' : 'Testar renderização'}
-                    </Button>
-                  )}
-                  {motionReadiness && !allReady && (
-                    <Button size="sm" variant="secondary" disabled={!!installingDep} onClick={refreshMotionReadiness}>
-                      Verificar novamente
-                    </Button>
-                  )}
-                  {needsPrepare && !allReady && (
-                    <Button
-                      size="sm"
-                      variant="primary"
-                      disabled={!!installingDep}
-                      onClick={() => handleInstall('motion-studio')}
-                    >
-                      Preparar Motion Studio
-                    </Button>
-                  )}
-                </div>
               </div>
 
               {/* Card 3: LibreOffice (Optional) */}
