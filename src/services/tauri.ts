@@ -48,6 +48,7 @@ import {
   AgentInfo,
   AgentRunEvent,
   MotionAssetAudit,
+  MotionValidation,
   MotionSkillStatus,
   EnhancePromptResult,
   GenerationMetadata,
@@ -982,6 +983,15 @@ export const TauriService = {
    * Preview page = the exact HTML the exporter renders. Desktop only: there is deliberately no
    * browser stand-in, so the player falls back to an honest, labelled approximation instead.
    */
+  /** Pre-render validation with the same adapter/Core as preview and export. */
+  async validateMotionComposition(options: RenderMotionOptions): Promise<MotionValidation> {
+    if (!isTauri()) {
+      mockGuard('validateMotionComposition');
+      return { status: 'PASS', issues: [] };
+    }
+    return await invoke<MotionValidation>('validate_motion_composition', { options });
+  },
+
   async getMotionPreview(options: RenderMotionOptions): Promise<MotionPreview> {
     if (!isTauri()) throw new DesktopRequiredError('A prévia fiel do MOTION Core');
     return await invoke<MotionPreview>('motion_preview_html', { options });

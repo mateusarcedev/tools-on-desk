@@ -25,6 +25,7 @@ import { PromptEnhancerWidget } from '../../creative/image/PromptEnhancerWidget'
 import { ImageEditorModal } from '../../creative/image/ImageEditorModal';
 import { ReferenceFilesManager } from '../../creative/image/ReferenceFilesManager';
 import { GenerationMetadataModal } from '../../creative/image/GenerationMetadataModal';
+import { openMotionProject, OpenedMotionProject } from '../../../services/motionProjects';
 import { parseImageCapabilities } from '../../../services/imageCapabilities';
 import { Select } from '../../common/Select';
 
@@ -64,6 +65,8 @@ export const CreativeStudioScreen: React.FC = () => {
   const [cfgScale, setCfgScale] = useState<number>(1.0);
   const [capabilityErrors, setCapabilityErrors] = useState<string[]>([]);
   const [motionSkill, setMotionSkill] = useState<MotionSkillStatus | null>(null);
+  const [openedMotion, setOpenedMotion] = useState<OpenedMotionProject | null>(null);
+  const [projectOpenError, setProjectOpenError] = useState<string | null>(null);
 
   useEffect(() => {
     TauriService.getMotionSkillStatus().then(setMotionSkill).catch(() => setMotionSkill(null));
@@ -1046,7 +1049,9 @@ export const CreativeStudioScreen: React.FC = () => {
         {activeTab === 'motion-studio' && (
           <div style={{ height: '100%', minHeight: 'calc(100vh - 200px)' }}>
             <MotionStudioFlow 
+              key={openedMotion?.projectId ?? 'new'}
               skills={skills} 
+              initialProject={openedMotion}
               onProjectCreated={(_projectId) => {
                 // Refresh projects list
                 loadStudioData();
@@ -1262,6 +1267,12 @@ export const CreativeStudioScreen: React.FC = () => {
               </Button>
             </div>
 
+            {projectOpenError && (
+              <div role="alert" data-testid="project-open-error" style={{ fontSize: 12, color: '#EF4444' }}>
+                {projectOpenError}
+              </div>
+            )}
+
             {projects.length === 0 ? (
               <div style={{ padding: 40, textAlign: 'center', color: 'var(--muted)', fontSize: 13 }}>
                 Nenhum projeto registrado.
@@ -1297,8 +1308,24 @@ export const CreativeStudioScreen: React.FC = () => {
                       </div>
                     )}
                     <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
-                      <Button variant="secondary" size="sm" style={{ width: '100%' }} onClick={() => setActiveTab('motion-studio')}>
-                        Abrir
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        style={{ width: '100%' }}
+                        onClick={() => {
+                          if (p.project_type === 'motion') {
+                            try {
+                              setOpenedMotion(openMotionProject(p));
+                              setProjectOpenError(null);
+                            } catch (e: any) {
+                              setProjectOpenError(String(e?.message || e));
+                              return;
+                            }
+                          }
+                          setActiveTab('motion-studio');
+                        }}
+                      >
+                        {p.project_type === 'motion' ? 'Abrir no Motion Studio' : 'Abrir'}
                       </Button>
                       <Button
                         variant="ghost"

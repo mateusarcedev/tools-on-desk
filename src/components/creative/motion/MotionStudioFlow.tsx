@@ -14,6 +14,8 @@ import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
 import { MotionPlayer } from './MotionPlayer';
 import { FidelityNotes, PlanReviewPanel } from './PlanReviewPanel';
+import { CompositionIssuesPanel } from './CompositionIssuesPanel';
+import type { OpenedMotionProject } from '../../../services/motionProjects';
 import { AgentPicker, AgentChoice } from '../AgentPicker';
 import { newRunId } from '../../../services/agents';
 import { rescaleCompositionDuration } from '../../../services/motionComposition';
@@ -25,6 +27,8 @@ import { Select } from '../../common/Select';
 export interface MotionStudioFlowProps {
   skills: CreativeSkill[];
   onProjectCreated?: (projectId: string) => void;
+  /** A saved project reopened from "Meus Projetos": starts at the composition step. */
+  initialProject?: OpenedMotionProject | null;
 }
 
 type FlowStep = 'briefing' | 'plan' | 'storyboard' | 'composition' | 'preview';
@@ -83,18 +87,18 @@ const aspectRatios = [
   { id: '21:9', label: '21:9', desc: 'Cinemascope' },
 ];
 
-export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onProjectCreated }) => {
+export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onProjectCreated, initialProject }) => {
   const [state, setState] = useState<MotionStudioState>({
-    currentStep: 'briefing',
-    briefing: null,
+    currentStep: initialProject ? 'composition' : 'briefing',
+    briefing: initialProject ? { ...initialBriefing, prompt: initialProject.briefing } : null,
     plan: null,
     editedPlan: null,
     approvedScenes: new Set(),
-    composition: null,
+    composition: initialProject?.composition ?? null,
     isGenerating: false,
     error: null,
     referenceFiles: [],
-    projectId: null,
+    projectId: initialProject?.projectId ?? null,
     renderTaskId: null,
     renderStatus: 'idle',
     renderProgress: 0,
@@ -325,6 +329,22 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
       return;
     }
     try {
+      // Same adapter/Core checks as preview and export, before saving or rendering anything.
+      const check = await TauriService.validateMotionComposition({
+        project_id: state.projectId ?? undefined,
+        composition_json: JSON.stringify(state.composition),
+        output_filename: 'validate.mp4',
+        format: 'mp4',
+        quality: 'standard',
+      });
+      if (check.status !== 'PASS') {
+        setState((previous) => ({
+          ...previous,
+          renderStatus: 'failed',
+          renderPhase: `Validação bloqueou a exportação: ${check.issues.length} problema(s) na composição. Corrija no painel acima; o projeto não foi alterado.`,
+        }));
+        return;
+      }
       const filename = `motion_${Date.now()}.mp4`;
       const sceneGraph = state.composition;
       const assetsInUse = new Set(sceneGraph.scenes.flatMap((scene) => scene.layers.map((layer) => layer.asset_id).filter((id): id is string => Boolean(id))));
@@ -1028,6 +1048,7 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
             onExportRemotion={handleExportRemotion}
           />
           <FidelityNotes notes={comp.fidelity} />
+          <CompositionIssuesPanel composition={comp} projectId={state.projectId} onChange={(next) => updateComposition(next)} />
 
           {/* Scenes & Layers Inspector */}
           <div style={{ 
@@ -1223,6 +1244,7 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           renderedVideoPath={state.renderedVideoPath}
         />
         <FidelityNotes notes={state.composition.fidelity} />
+        <CompositionIssuesPanel composition={state.composition} projectId={state.projectId} onChange={(next) => updateComposition(next)} />
 
         {(state.renderStatus === 'queued' || state.renderStatus === 'rendering' || state.renderStatus === 'failed' || state.renderStatus === 'completed') && (
           <div role="status" style={{ border: '1px solid var(--line)', borderRadius: 8, padding: 12, background: 'var(--surface)' }}>

@@ -567,6 +567,7 @@ export interface AssetPendency {
   required_kind: 'image' | 'audio' | 'video' | string;
   requested_asset_id: string | null;
   reason: string;
+  suggested_generator?: string;
 }
 
 export interface MotionAssetAudit {
@@ -624,6 +625,8 @@ export interface LayerPlan {
   transform: TransformPlan;
   style: StylePlan;
   animation?: AnimationPlan;
+  component_type?: string | null;
+  component_data?: Record<string, unknown> | null;
   z_index: number;
 }
 
@@ -752,4 +755,21 @@ export interface MotionSkillStatus {
   version: string | null;
   sha256: string | null;
   package: string | null;
+}
+
+export type SvgGeneratorKind = 'perspective_grid' | 'line_grid' | 'dot_grid' | 'particle_field' | 'orbit_rings';
+
+export interface MotionValidationIssue {
+  code: string;
+  message: string;
+  scene_id: string | null;
+  layer_id: string | null;
+  recovery: ('generate_svg' | 'replace_with_asset' | 'remove_layer' | string)[];
+  suggested_generator?: SvgGeneratorKind | string;
+  suggested_icon?: string;
+}
+
+export interface MotionValidation {
+  status: 'PASS' | 'FAIL';
+  issues: MotionValidationIssue[];
 }

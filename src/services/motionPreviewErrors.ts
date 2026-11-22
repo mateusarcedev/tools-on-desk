@@ -5,6 +5,9 @@ export type MotionIssueCategory =
   | 'component-unknown'
   | 'component-legacy'
   | 'resource-missing'
+  | 'svg-invalid'
+  | 'svg-unsafe'
+  | 'parameter-invalid'
   | 'runtime-unavailable'
   | 'desktop-required'
   | 'preview-error'
@@ -61,11 +64,36 @@ export function classifyMotionError(raw: unknown, phase: 'preview' | 'export' = 
     case 'INVALID_CHART_DATA':
       return { ...base, category: 'component-invalid', title: 'Parâmetros do componente inválidos', hint: 'Corrija o valor indicado na mensagem e tente de novo.' };
     case 'ASSET_NOT_MAPPED':
+    case 'ASSET_PENDING':
+      return { ...base, category: 'resource-missing', title: 'Imagem aprovada ausente', hint: 'Selecione ou importe uma imagem aprovada para esta camada, ou remova a camada.' };
     case 'UNSAFE_ASSET_PATH':
     case 'UNSUPPORTED_ASSET':
-    case 'UNSAFE_SVG':
+      return { ...base, category: 'resource-missing', title: 'Arquivo não aprovado ou não suportado', hint: 'Use um arquivo importado para a biblioteca do projeto (PNG, JPG, WebP, AVIF ou SVG).' };
+    case 'SVG_MISSING':
+    case 'SVG_NOT_MARKUP':
+    case 'SVG_MARKDOWN':
+    case 'SVG_TEXT_BEFORE_ROOT':
+    case 'SVG_TRUNCATED':
+    case 'SVG_ESCAPED':
+    case 'SVG_MALFORMED':
+    case 'SVG_TOO_LARGE':
     case 'INVALID_SVG':
-      return { ...base, category: 'resource-missing', title: 'Recurso ausente ou inválido', hint: 'Selecione uma imagem aprovada na biblioteca do projeto para esta camada.' };
+      return { ...base, category: 'svg-invalid', title: 'SVG inline malformado', hint: 'Gere a camada com um gerador SVG determinístico, troque por um SVG aprovado ou remova a camada.' };
+    case 'INVALID_ICON':
+      return { ...base, category: 'parameter-invalid', title: 'Ícone inválido', hint: 'Use um ícone lucide:<nome> do MOTION Core (o painel sugere o equivalente quando existe).' };
+    case 'SVG_DATA_URI':
+      return { ...base, category: 'svg-invalid', title: 'SVG em data URI', hint: 'Importe o arquivo SVG para a biblioteca do projeto e associe-o à camada.' };
+    case 'SVG_GENERATOR_INVALID':
+      return { ...base, category: 'parameter-invalid', title: 'Parâmetros do gerador SVG inválidos', hint: 'Escolha um gerador disponível e valores dentro dos limites indicados.' };
+    case 'UNSAFE_SVG':
+      return { ...base, category: 'svg-unsafe', title: 'SVG rejeitado por segurança', hint: 'O SVG contém script, evento ou referência externa. Gere a camada com um gerador seguro ou use um SVG aprovado.' };
+    case 'UNSUPPORTED_ANIMATION':
+    case 'UNSUPPORTED_EASING':
+    case 'UNSUPPORTED_TRACK':
+    case 'UNSUPPORTED_TRANSITION':
+    case 'UNSUPPORTED_CAMERA':
+    case 'UNSUPPORTED_TEXT_ANIMATION':
+      return { ...base, category: 'parameter-invalid', title: 'Parâmetro de animação inválido', hint: 'Corrija o efeito indicado na mensagem.' };
     case 'MOTION_RUNTIME_UNAVAILABLE':
     case 'MOTION_CORE_REQUIRED':
     case 'MOTION_CORE_VERSION':

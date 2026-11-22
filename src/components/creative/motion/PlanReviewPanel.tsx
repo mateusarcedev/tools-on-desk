@@ -9,6 +9,7 @@ import type {
 import { TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
 import { Select } from '../../common/Select';
+import { SVG_GENERATOR_LABELS } from './CompositionIssuesPanel';
 
 /** Human label of who produced the plan (never claims NVIDIA when an agent planned). */
 export function plannerLabel(generator: string | undefined, model?: string | null): string {
@@ -37,6 +38,29 @@ export function assignAsset(plan: MotionDirectorPlan, layerId: string, assetId: 
   return {
     ...plan,
     scenes: plan.scenes.map((s) => ({ ...s, layers: s.layers.map((l) => (l.id === layerId ? { ...l, asset_id: assetId } : l)) })),
+  };
+}
+
+/** Plan-level counterpart of the composition repair: deterministic SVG generator for a layer. */
+export function applyPlanSvgGenerator(plan: MotionDirectorPlan, layerId: string, kind: string): MotionDirectorPlan {
+  return {
+    ...plan,
+    scenes: plan.scenes.map((s) => ({
+      ...s,
+      layers: s.layers.map((l) =>
+        l.id === layerId
+          ? {
+              ...l,
+              content: '',
+              component_data: {
+                ...((l.component_data as Record<string, unknown> | undefined) ?? {}),
+                svg_generator: { kind, color: l.style?.color },
+                ...(l.content ? { original_content: l.content.slice(0, 2000) } : {}),
+              },
+            }
+          : l
+      ),
+    })),
   };
 }
 
@@ -83,6 +107,7 @@ export const PlanReviewPanel: React.FC<PlanReviewPanelProps> = ({ plan, model, o
   const [audit, setAudit] = useState<MotionAssetAudit | null>(null);
   const [auditError, setAuditError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [svgChoice, setSvgChoice] = useState<Record<string, string>>({});
 
   const refreshAudit = useCallback(async () => {
     try {
@@ -194,7 +219,26 @@ export const PlanReviewPanel: React.FC<PlanReviewPanelProps> = ({ plan, model, o
                   <strong>{p.layer_name}</strong> — {p.reason}
                 </div>
                 <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                  {p.required_kind !== 'video' && (
+                  {p.required_kind === 'svg' && (
+                    <>
+                      <Select
+                        size="sm"
+                        aria-label={`Gerador SVG para ${p.layer_name}`}
+                        value={svgChoice[id] ?? p.suggested_generator ?? 'line_grid'}
+                        onChange={(e) => setSvgChoice((c) => ({ ...c, [id]: e.target.value }))}
+                      >
+                        {Object.entries(SVG_GENERATOR_LABELS).map(([k, label]) => (
+                          <option key={k} value={k}>
+                            {label}
+                          </option>
+                        ))}
+                      </Select>
+                      <Button size="sm" variant="primary" onClick={() => onPlanChange(applyPlanSvgGenerator(plan, id, svgChoice[id] ?? p.suggested_generator ?? 'line_grid'))}>
+                        Gerar SVG seguro
+                      </Button>
+                    </>
+                  )}
+                  {p.required_kind !== 'video' && p.required_kind !== 'svg' && (
                     <Select
                       size="sm"
                       aria-label={`Asset aprovado para ${p.layer_name}`}
@@ -212,7 +256,7 @@ export const PlanReviewPanel: React.FC<PlanReviewPanelProps> = ({ plan, model, o
                       ))}
                     </Select>
                   )}
-                  {p.required_kind !== 'video' && (
+                  {p.required_kind !== 'video' && p.required_kind !== 'svg' && (
                     <Button size="sm" variant="secondary" onClick={() => importFor(p)} disabled={busy}>
                       Importar arquivo…
                     </Button>
