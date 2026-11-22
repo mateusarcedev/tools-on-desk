@@ -275,7 +275,7 @@ export interface MotionPreview {
   fps: number;
   durationSec: number;
   components: string[];
-  diagnostics: { layer_id?: string; code?: string; message?: string }[];
+  diagnostics: { layer_id?: string; code?: string; kind?: string; message?: string }[];
 }
 
 export interface RenderMotionOptions {

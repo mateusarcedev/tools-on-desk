@@ -1692,14 +1692,19 @@ Generate a professional motion design plan now."#,
                         .collect(),
                 })
                 .collect(),
-            audio_track: plan.audio.as_ref().map(|a| MotionAudioTrack {
-                file_path: a
-                    .tracks
-                    .first()
-                    .map(|t| t.asset_path.clone())
-                    .unwrap_or_default(),
-                volume: a.master_volume,
-                loop_audio: false,
+            audio_track: plan.audio.as_ref().and_then(|a| {
+                let track = a.tracks.first()?;
+                // Effective gain = track × master, applied by the managed FFmpeg at export.
+                let gain = track.volume * a.master_volume;
+                Some(MotionAudioTrack {
+                    file_path: track.asset_path.clone(),
+                    volume: if gain.is_finite() {
+                        gain.clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    },
+                    loop_audio: track.loop_audio,
+                })
             }),
         }
     }

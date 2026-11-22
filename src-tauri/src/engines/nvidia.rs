@@ -238,6 +238,22 @@ impl NvidiaAIProvider {
         ]
     }
 
+    /// Validates the requested guidance against the model capability; `None` means the model
+    /// default. Non-finite values are rejected instead of being silently replaced.
+    pub fn resolve_cfg_scale(model_id: &str, requested: Option<f32>) -> AppResult<f32> {
+        let caps = Self::list_image_capabilities();
+        let cap = caps.iter().find(|c| c.model_id == model_id);
+        match (cap, requested) {
+            (Some(c), None) => Ok(c.default_cfg),
+            (Some(c), Some(v)) if v.is_finite() => Ok(v.clamp(c.min_cfg, c.max_cfg)),
+            (None, None) => Ok(3.5),
+            (None, Some(v)) if v.is_finite() => Ok(v),
+            _ => Err(AppError::InvalidInput(
+                "Escala de guidance (CFG) inválida: informe um número finito.".into(),
+            )),
+        }
+    }
+
     pub fn list_image_capabilities() -> Vec<ImageModelCapabilities> {
         vec![
             ImageModelCapabilities {
@@ -251,9 +267,13 @@ impl NvidiaAIProvider {
                     "4:3".into(),
                     "3:4".into(),
                 ],
+                supports_dimensions: false,
                 min_steps: 1,
                 max_steps: 4,
                 default_steps: 4,
+                min_cfg: 1.0,
+                max_cfg: 5.0,
+                default_cfg: 1.0,
                 supports_negative_prompt: false,
                 supports_reference_image: false,
                 reference_mode: "none".into(),
@@ -269,9 +289,13 @@ impl NvidiaAIProvider {
                     "4:3".into(),
                     "3:4".into(),
                 ],
+                supports_dimensions: false,
                 min_steps: 20,
                 max_steps: 50,
                 default_steps: 28,
+                min_cfg: 1.0,
+                max_cfg: 10.0,
+                default_cfg: 3.5,
                 supports_negative_prompt: false,
                 supports_reference_image: false,
                 reference_mode: "none".into(),
@@ -287,9 +311,13 @@ impl NvidiaAIProvider {
                     "4:3".into(),
                     "3:4".into(),
                 ],
+                supports_dimensions: false,
                 min_steps: 20,
                 max_steps: 50,
                 default_steps: 25,
+                min_cfg: 1.0,
+                max_cfg: 15.0,
+                default_cfg: 4.5,
                 supports_negative_prompt: true,
                 supports_reference_image: false,
                 reference_mode: "none".into(),
@@ -368,12 +396,15 @@ impl NvidiaAIProvider {
             _ => options.steps.unwrap_or(4).clamp(1, 50),
         };
 
+        // Guidance comes from the same capability table the UI shows (single source of truth).
+        let cfg_scale = Self::resolve_cfg_scale(&model_id, options.cfg_scale)?;
+
         let mut payload = serde_json::json!({
             "prompt": final_prompt,
             "width": options.width,
             "height": options.height,
             "steps": steps,
-            "cfg_scale": options.cfg_scale.unwrap_or(3.5),
+            "cfg_scale": cfg_scale,
             "seed": seed,
             "samples": options.samples.max(1).min(4)
         });
@@ -807,4 +838,58 @@ fn rand_seed() -> u64 {
         .duration_since(SystemTime::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(42)
+}
+
+#[cfg(test)]
+mod capability_contract_tests {
+    use super::NvidiaAIProvider;
+
+    /// Keys read by the frontend (`ImageModelCapabilities` in src/types/creative.ts). Missing keys
+    /// on the wire made `cfgScale` undefined and crashed the Image Studio.
+    const FRONTEND_KEYS: &[&str] = &[
+        "id",
+        "display_name",
+        "provider",
+        "supports_dimensions",
+        "min_steps",
+        "max_steps",
+        "default_steps",
+        "min_cfg",
+        "max_cfg",
+        "default_cfg",
+        "supports_negative_prompt",
+        "supported_aspect_ratios",
+    ];
+
+    #[test]
+    fn serialized_capabilities_match_frontend_contract() {
+        let json = serde_json::to_value(NvidiaAIProvider::list_image_capabilities()).unwrap();
+        for cap in json.as_array().unwrap() {
+            for key in FRONTEND_KEYS {
+                assert!(cap.get(*key).is_some(), "chave {key} ausente em {cap}");
+            }
+            let n = |k: &str| cap[k].as_f64().unwrap();
+            assert!(n("min_cfg") <= n("default_cfg") && n("default_cfg") <= n("max_cfg"));
+            assert!(n("min_steps") <= n("default_steps") && n("default_steps") <= n("max_steps"));
+        }
+    }
+
+    #[test]
+    fn cfg_scale_is_validated_against_the_model() {
+        let dev = "black-forest-labs/flux.1-dev";
+        assert_eq!(NvidiaAIProvider::resolve_cfg_scale(dev, None).unwrap(), 3.5);
+        assert_eq!(
+            NvidiaAIProvider::resolve_cfg_scale(dev, Some(50.0)).unwrap(),
+            10.0
+        );
+        assert_eq!(
+            NvidiaAIProvider::resolve_cfg_scale(dev, Some(0.1)).unwrap(),
+            1.0
+        );
+        assert!(NvidiaAIProvider::resolve_cfg_scale(dev, Some(f32::NAN)).is_err());
+        assert_eq!(
+            NvidiaAIProvider::resolve_cfg_scale("black-forest-labs/flux.1-schnell", None).unwrap(),
+            1.0
+        );
+    }
 }

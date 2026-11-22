@@ -406,6 +406,22 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
         )}
       </div>
 
+      {!renderedVideoPath && engine.status === 'ready' && engine.preview.diagnostics.some((d) => d.message) && (
+        <div
+          role="note"
+          data-testid="motion-preview-notes"
+          style={{ padding: '8px 16px', background: 'var(--surface)', borderTop: '1px solid var(--line)', display: 'grid', gap: 4, fontSize: 12, color: 'var(--fg-dim)' }}
+        >
+          {engine.preview.diagnostics
+            .filter((d) => d.message)
+            .map((d, i) => (
+              <div key={`${d.kind ?? d.code ?? 'note'}-${i}`} data-kind={d.kind ?? d.code}>
+                ℹ {d.message}
+              </div>
+            ))}
+        </div>
+      )}
+
       {!renderedVideoPath && (engine.status === 'failed' || canvasDiagnostics.length > 0) && (
         <div
           role="status"

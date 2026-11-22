@@ -24,6 +24,7 @@ import { PromptEnhancerWidget } from '../../creative/image/PromptEnhancerWidget'
 import { ImageEditorModal } from '../../creative/image/ImageEditorModal';
 import { ReferenceFilesManager } from '../../creative/image/ReferenceFilesManager';
 import { GenerationMetadataModal } from '../../creative/image/GenerationMetadataModal';
+import { parseImageCapabilities } from '../../../services/imageCapabilities';
 import { Select } from '../../common/Select';
 
 export const CreativeStudioScreen: React.FC = () => {
@@ -60,6 +61,7 @@ export const CreativeStudioScreen: React.FC = () => {
   const [negativePrompt, setNegativePrompt] = useState<string>('');
   const [steps, setSteps] = useState<number>(4);
   const [cfgScale, setCfgScale] = useState<number>(1.0);
+  const [capabilityErrors, setCapabilityErrors] = useState<string[]>([]);
   const [editingAsset, setEditingAsset] = useState<CreativeAsset | null>(null);
   const [comparingProposals, setComparingProposals] = useState<ProposalItem[] | null>(null);
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'ai' | 'edited' | 'imported'>('all');
@@ -127,11 +129,14 @@ export const CreativeStudioScreen: React.FC = () => {
       setAssets(aList);
       setTemplates(tList);
       setSkills(sList);
-      setImageCapabilities(cList);
+      const parsedCaps = parseImageCapabilities(cList);
+      setImageCapabilities(parsedCaps.valid);
+      setCapabilityErrors(parsedCaps.errors);
+      if (parsedCaps.errors.length) console.error('Contrato de capacidades inválido:', parsedCaps.errors);
       setImageHistory(aList.filter((a) => a.asset_type === 'image'));
 
-      if (cList.length > 0) {
-        const defaultCap = cList[0];
+      if (parsedCaps.valid.length > 0) {
+        const defaultCap = parsedCaps.valid[0];
         setSelectedModel(defaultCap.id);
         setSteps(defaultCap.default_steps);
         setCfgScale(defaultCap.default_cfg);
@@ -782,6 +787,14 @@ export const CreativeStudioScreen: React.FC = () => {
               >
                 <div>
                   <h4 style={{ margin: '0 0 8px 0', fontSize: 13, fontWeight: 600 }}>Modelo de Síntese</h4>
+                  {capabilityErrors.length > 0 && (
+                    <div role="alert" data-testid="capability-errors" style={{ fontSize: 11, color: '#F59E0B', marginBottom: 8, lineHeight: 1.4 }}>
+                      Alguns modelos foram ocultados porque o backend enviou parâmetros inválidos:
+                      {capabilityErrors.map((e) => (
+                        <div key={e}>• {e}</div>
+                      ))}
+                    </div>
+                  )}
                   <Select fullWidth size="sm"
                     value={selectedModel}
                     onChange={(e) => handleModelChange(e.target.value)}

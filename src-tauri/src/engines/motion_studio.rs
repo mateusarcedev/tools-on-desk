@@ -79,6 +79,15 @@ pub struct MotionPreview {
     pub diagnostics: Vec<serde_json::Value>,
 }
 
+/// Audio input for the export assembly.
+#[derive(Debug, Clone, Copy)]
+pub struct AudioMix<'a> {
+    pub path: &'a Path,
+    /// 0.0..=1.0 linear gain.
+    pub volume: f32,
+    pub loop_audio: bool,
+}
+
 pub struct MotionStudioManager;
 
 impl MotionStudioManager {
@@ -117,6 +126,32 @@ impl MotionStudioManager {
         audio: Option<&Path>,
         dimensions: (u32, u32),
     ) -> Vec<OsString> {
+        Self::assemble_mp4_args_mixed(
+            frames_dir,
+            output,
+            fps,
+            crf,
+            audio.map(|path| AudioMix {
+                path,
+                volume: 1.0,
+                loop_audio: false,
+            }),
+            dimensions,
+        )
+    }
+
+    /// Assembly with the audio mix applied by the managed FFmpeg (the MOTION CLI 1.1.1 has no
+    /// volume/loop controls, so this is done here, after the frames, for export only):
+    /// `-stream_loop -1` before the audio input loops it, `-shortest` cuts it at the video end,
+    /// `-af volume=V` scales it (omitted at 1.0 so the default output stays byte-identical).
+    pub fn assemble_mp4_args_mixed(
+        frames_dir: &Path,
+        output: &Path,
+        fps: u32,
+        crf: u8,
+        audio: Option<AudioMix<'_>>,
+        dimensions: (u32, u32),
+    ) -> Vec<OsString> {
         let (width, height) = (
             dimensions.0 - dimensions.0 % 2,
             dimensions.1 - dimensions.1 % 2,
@@ -140,9 +175,13 @@ impl MotionStudioManager {
             "-i".into(),
             frames_dir.join("%04d.png").into_os_string(),
         ];
-        if let Some(audio) = audio {
+        if let Some(mix) = audio.as_ref() {
+            if mix.loop_audio {
+                args.push("-stream_loop".into());
+                args.push("-1".into());
+            }
             args.push("-i".into());
-            args.push(audio.as_os_str().to_owned());
+            args.push(mix.path.as_os_str().to_owned());
         }
         args.extend(
             [
@@ -158,7 +197,11 @@ impl MotionStudioManager {
             .into_iter()
             .map(OsString::from),
         );
-        if audio.is_some() {
+        if let Some(mix) = audio.as_ref() {
+            if (mix.volume - 1.0).abs() > f32::EPSILON {
+                args.push("-af".into());
+                args.push(format!("volume={:.3}", mix.volume).into());
+            }
             args.extend(["-c:a", "aac", "-b:a", "192k", "-shortest"].map(OsString::from));
         } else {
             args.push("-an".into());
@@ -231,9 +274,6 @@ impl MotionStudioManager {
                 return Err(AppError::InvalidInput(
                     "Faixa de áudio MOTION inválida.".into(),
                 ));
-            }
-            if audio.volume != 1.0 || audio.loop_audio {
-                return Err(AppError::InvalidInput("MOTION CLI 1.1.1 não expõe controle de volume ou loop de áudio; use uma faixa com volume 1.0 e loop desativado.".into()));
             }
         }
         let frames = composition.duration_sec * composition.fps as f32;
@@ -728,12 +768,24 @@ impl MotionStudioManager {
             _ => 23,
         };
         let frame_dimensions = Self::frame_dimensions(&frames_dir)?;
-        let assembly_args = Self::assemble_mp4_args(
+        let audio_mix = audio.as_deref().map(|path| AudioMix {
+            path,
+            volume: composition
+                .audio_track
+                .as_ref()
+                .map(|track| track.volume)
+                .unwrap_or(1.0),
+            loop_audio: composition
+                .audio_track
+                .as_ref()
+                .is_some_and(|track| track.loop_audio),
+        });
+        let assembly_args = Self::assemble_mp4_args_mixed(
             &frames_dir,
             &temporary_video,
             composition.fps,
             crf,
-            audio.as_deref(),
+            audio_mix,
             frame_dimensions,
         );
         commands.push(Self::command_evidence(&ffmpeg, &assembly_args));
@@ -1256,6 +1308,20 @@ impl MotionStudioManager {
         out
     }
 
+    /// The preview page is silent; the audio mix (volume/loop) only exists in the exported MP4.
+    /// Stated explicitly so preview and export do not silently diverge.
+    pub fn preview_audio_note(composition: &MotionComposition) -> Option<serde_json::Value> {
+        let audio = composition.audio_track.as_ref()?;
+        Some(serde_json::json!({
+            "kind": "audio_export_only",
+            "message": format!(
+                "A prévia é silenciosa: a faixa de áudio é mixada só na exportação MP4 (volume {:.0}%{}).",
+                audio.volume * 100.0,
+                if audio.loop_audio { ", em loop até o fim do vídeo" } else { "" }
+            ),
+        }))
+    }
+
     /// Builds the preview page for a composition with the same adapter, Core runtime and approved
     /// assets as [`Self::render_to_mp4`], without rendering anything. The error text starts with the
     /// adapter's structured code in brackets, e.g. `[UNSUPPORTED_COMPONENT] ...`.
@@ -1349,10 +1415,16 @@ impl MotionStudioManager {
                             .collect()
                     })
                     .unwrap_or_default(),
-                diagnostics: report["diagnostics"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default(),
+                diagnostics: {
+                    let mut items = report["diagnostics"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    if let Some(note) = Self::preview_audio_note(&composition) {
+                        items.push(note);
+                    }
+                    items
+                },
             })
         }
         .await;
@@ -2378,6 +2450,178 @@ mod tests {
         assert!(
             (duration - 1.0).abs() < 0.15,
             "-shortest trims the 5 s track to the 1 s video: {duration}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audio_mix_args_volume_and_loop_contract() {
+        let frames = Path::new("/f");
+        let out = Path::new("/o.mp4");
+        let a = Path::new("/a.m4a");
+        let plain = strings(&MotionStudioManager::assemble_mp4_args(
+            frames,
+            out,
+            30,
+            23,
+            Some(a),
+            (100, 100),
+        ));
+        assert!(
+            !plain.contains(&"-stream_loop".to_string()) && !plain.contains(&"-af".to_string())
+        );
+        let mixed = strings(&MotionStudioManager::assemble_mp4_args_mixed(
+            frames,
+            out,
+            30,
+            23,
+            Some(AudioMix {
+                path: a,
+                volume: 0.5,
+                loop_audio: true,
+            }),
+            (100, 100),
+        ));
+        let loop_at = mixed.iter().position(|x| x == "-stream_loop").unwrap();
+        assert_eq!(mixed[loop_at + 1], "-1");
+        assert_eq!(mixed[loop_at + 2], "-i");
+        assert_eq!(
+            mixed[loop_at + 3],
+            "/a.m4a",
+            "-stream_loop applies to the audio input only"
+        );
+        let af = mixed.iter().position(|x| x == "-af").unwrap();
+        assert_eq!(mixed[af + 1], "volume=0.500");
+        assert!(mixed.contains(&"-shortest".to_string()));
+    }
+
+    #[test]
+    fn preview_validation_accepts_volume_and_loop_but_rejects_out_of_range() {
+        let make = |volume: f32, looped: bool| {
+            RenderMotionOptions {
+            project_id: None,
+            composition_json: serde_json::json!({
+                "id": "c", "title": "t", "width": 640, "height": 360, "fps": 30, "duration_sec": 1.0,
+                "background_color": "#000000", "scenes": [],
+                "audio_track": {"file_path": "/x/a.m4a", "volume": volume, "loop_audio": looped}
+            })
+            .to_string(),
+            source_json: None,
+            output_filename: "a.mp4".into(),
+            format: "mp4".into(),
+            quality: "standard".into(),
+        }
+        };
+        assert!(MotionStudioManager::validate_options(&make(0.8, true)).is_ok());
+        assert!(MotionStudioManager::validate_options(&make(1.5, false)).is_err());
+        assert!(MotionStudioManager::validate_options(&make(-0.1, false)).is_err());
+    }
+
+    async fn mean_volume_db(ffmpeg: &Path, file: &Path) -> f64 {
+        let out = Command::new(ffmpeg)
+            .args(["-hide_banner", "-nostats", "-i"])
+            .arg(file)
+            .args(["-af", "volumedetect", "-vn", "-f", "null", "-"])
+            .output()
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stderr).to_string();
+        let line = text
+            .lines()
+            .find(|l| l.contains("mean_volume:"))
+            .expect("volumedetect");
+        line.split("mean_volume:")
+            .nth(1)
+            .unwrap()
+            .trim()
+            .trim_end_matches(" dB")
+            .parse()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn real_assembly_applies_volume_and_loops_short_audio() {
+        let Some((ffmpeg, ffprobe)) = real_media_tools().await else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("tod_mix_{}", Uuid::new_v4().simple()));
+        let frames = root.join("frames");
+        make_frames(&ffmpeg, &frames, "160x90", 50).await; // 2 s at 25 fps
+        let audio = root.join("curta.m4a");
+        let made = Command::new(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=0.5",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&audio)
+            .output()
+            .await
+            .unwrap();
+        assert!(made.status.success());
+        let mut levels = vec![];
+        for (name, volume) in [("full.mp4", 1.0f32), ("half.mp4", 0.5f32)] {
+            let out = root.join(name);
+            let args = MotionStudioManager::assemble_mp4_args_mixed(
+                &frames,
+                &out,
+                25,
+                23,
+                Some(AudioMix {
+                    path: &audio,
+                    volume,
+                    loop_audio: true,
+                }),
+                (160, 90),
+            );
+            MotionStudioManager::run_process(
+                &ffmpeg,
+                &args,
+                &root,
+                None,
+                None,
+                &Arc::new(AtomicBool::new(false)),
+                "assembly",
+                |_| {},
+            )
+            .await
+            .expect("assembly");
+            let probe = Command::new(&ffprobe)
+                .args([
+                    "-v",
+                    "error",
+                    "-select_streams",
+                    "a:0",
+                    "-show_entries",
+                    "stream=duration",
+                    "-of",
+                    "csv=p=0",
+                ])
+                .arg(&out)
+                .output()
+                .await
+                .unwrap();
+            let audio_duration: f64 = String::from_utf8_lossy(&probe.stdout)
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(
+                audio_duration > 1.8,
+                "0.5 s track looped to cover the 2 s video: {audio_duration}"
+            );
+            levels.push(mean_volume_db(&ffmpeg, &out).await);
+        }
+        eprintln!("mean_volume full/half: {levels:?}");
+        let drop = levels[0] - levels[1];
+        assert!(
+            (drop - 6.0).abs() < 1.0,
+            "volume=0.5 ≈ -6 dB, got {drop:.2} dB ({levels:?})"
         );
         let _ = fs::remove_dir_all(&root);
     }

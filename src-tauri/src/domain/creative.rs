@@ -22,13 +22,23 @@ pub struct NvidiaModelInfo {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImageModelCapabilities {
+    /// Serialized as `id`/`display_name`: the contract consumed by the frontend
+    /// (`ImageModelCapabilities` in src/types/creative.ts). A drift here (fields missing on the
+    /// wire) is what made `cfgScale` undefined in the Image Studio.
+    #[serde(rename = "id")]
     pub model_id: String,
+    #[serde(rename = "display_name")]
     pub name: String,
     pub provider: String,
     pub supported_aspect_ratios: Vec<String>,
+    pub supports_dimensions: bool,
     pub min_steps: u32,
     pub max_steps: u32,
     pub default_steps: u32,
+    /// Guidance scale range accepted by the model endpoint.
+    pub min_cfg: f32,
+    pub max_cfg: f32,
+    pub default_cfg: f32,
     pub supports_negative_prompt: bool,
     pub supports_reference_image: bool,
     pub reference_mode: String, // "none", "example_id_only", "user_image"

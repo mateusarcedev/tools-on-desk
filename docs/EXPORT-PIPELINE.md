@@ -37,8 +37,11 @@ No third-party package is patched; the replacements live in the app (versioned, 
 
 `-framerate FPS -start_number 0 -i frames/%04d.png [-i audio] -vf fps=FPS -c:v libx264 -crf {23|18|15}
 -pix_fmt yuv420p [-c:a aac -b:a 192k -shortest | -an] -movflags +faststart out.mp4`. Odd frame sizes are
-reduced to even (`scale=…:flags=lanczos`) as before. Not implemented (and not announced): WebM/alpha,
-volume/loop of audio, PNG sequence output (the export UI only offers MP4).
+reduced to even (`scale=…:flags=lanczos`) as before. Audio mix (M16): `loop_audio` ⇒ `-stream_loop -1`
+before the audio input (cut by `-shortest`); `volume ≠ 1.0` ⇒ `-af volume=V` (0.0–1.0, validated). This
+is done by the managed FFmpeg, **not** by the MOTION CLI 1.1.1 (which has no such controls). The preview
+is silent and says so (`audio_export_only` note). Not implemented: audio fades/offset, WebM/alpha,
+PNG sequence output (the export UI only offers MP4).
 
 ## Hidden dependencies found by the hermetic run
 
