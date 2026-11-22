@@ -317,7 +317,9 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
 
       const downloadsDir = await TauriService.getSystemInfo().then((s) => s.defaultDownloadFolder);
       const outName = `${imgName.replace(/\.[^/.]+$/, '')}_poster_${cols}x${rows}.pdf`;
-      const targetPdf = `${downloadsDir}\\${outName}`;
+      const sep = downloadsDir.includes('\\') ? '\\' : '/';
+      const cleanDir = downloadsDir.replace(/[\\/]+$/, '');
+      const targetPdf = `${cleanDir}${sep}${outName}`;
 
       await TauriService.startPosterTask({
         paper: config.paper,

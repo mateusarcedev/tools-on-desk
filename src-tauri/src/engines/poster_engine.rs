@@ -459,7 +459,11 @@ impl PosterEngine {
         Ok(format!("data:image/jpeg;base64,{}", b64))
     }
 
-    pub fn generate_pdf<F>(options: &PosterOptions, progress_cb: F) -> AppResult<String>
+    pub fn generate_pdf<F>(
+        options: &PosterOptions,
+        cancel_token: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+        progress_cb: F,
+    ) -> AppResult<String>
     where
         F: Fn(f64),
     {
@@ -548,7 +552,9 @@ impl PosterEngine {
 
         let target_path = Path::new(&options.target_pdf);
         if let Some(parent) = target_path.parent() {
-            std::fs::create_dir_all(parent)?;
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
         }
 
         let file = File::create(target_path)?;
@@ -566,14 +572,24 @@ impl PosterEngine {
         let mut current_page = 0;
         for r in 0..rows {
             for c in 0..cols {
+                if let Some(ref ct) = cancel_token {
+                    if ct.load(std::sync::atomic::Ordering::SeqCst) {
+                        let _ = std::fs::remove_file(target_path);
+                        return Err(AppError::Canceled);
+                    }
+                }
+
                 current_page += 1;
                 let page_progress = 0.15 + (current_page as f64 / total_pages as f64) * 0.75;
                 progress_cb(page_progress);
 
                 let sheet_x_start = c as f64 * sw_mm;
-                let sheet_x_end = sheet_x_start + cw_mm;
+                let actual_w_mm = (total_w_mm - sheet_x_start).clamp(1.0, cw_mm);
+                let sheet_x_end = sheet_x_start + actual_w_mm;
+
                 let sheet_y_start = r as f64 * sh_mm;
-                let sheet_y_end = sheet_y_start + ch_mm;
+                let actual_h_mm = (total_h_mm - sheet_y_start).clamp(1.0, ch_mm);
+                let sheet_y_end = sheet_y_start + actual_h_mm;
 
                 let px_start_x =
                     (((sheet_x_start / total_w_mm) * img_w as f64).round() as u32).min(img_w);
@@ -615,6 +631,8 @@ impl PosterEngine {
                     slice_h,
                     jpeg_bytes,
                     page_label,
+                    actual_w_mm,
+                    actual_h_mm,
                 ));
             }
         }
@@ -622,7 +640,8 @@ impl PosterEngine {
         let font_obj_id = next_obj_id;
         next_obj_id += 1;
 
-        for (page_id, content_id, img_id, sw, sh, jpeg_data, label) in page_data {
+        for (page_id, content_id, img_id, sw, sh, jpeg_data, label, act_w_mm, act_h_mm) in page_data
+        {
             while object_offsets.len() < img_id {
                 object_offsets.push(0);
             }
@@ -639,11 +658,16 @@ impl PosterEngine {
             writer.write_bytes(&jpeg_data)?;
             writer.write_bytes(b"\nendstream\nendobj\n")?;
 
+            let drawn_w_pt = act_w_mm * mm_to_pt;
+            let drawn_h_pt = act_h_mm * mm_to_pt;
+            let draw_x = m_pt;
+            let draw_y = m_pt + ch_pt - drawn_h_pt;
+
             let mut stream_content = Vec::new();
             stream_content.extend_from_slice(
                 format!(
                     "q\n{:.3} 0 0 {:.3} {:.3} {:.3} cm\n/Im{} Do\nQ\n",
-                    cw_pt, ch_pt, m_pt, m_pt, img_id
+                    drawn_w_pt, drawn_h_pt, draw_x, draw_y, img_id
                 )
                 .as_bytes(),
             );
@@ -701,7 +725,7 @@ impl PosterEngine {
                 let text_x = m_pt;
                 let text_y = (m_pt * 0.35).max(6.0);
                 let num_str = format!(
-                    "BT\n/F1 7 Tf\n0.3 G\n{:.3} {:.3} Td\n(Folha {} de {} - Arce Tools Poster Studio) Tj\nET\n",
+                    "BT\n/F1 7 Tf\n0.3 G\n{:.3} {:.3} Td\n(Folha {} de {} - ToolsOnDesk Poster Studio) Tj\nET\n",
                     text_x, text_y, label, total_pages
                 );
                 stream_content.extend_from_slice(num_str.as_bytes());
