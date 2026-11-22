@@ -1,205 +1,125 @@
-use crate::engines::agents::types::{AgentAuthStatus, AgentInfo, AgentModel, find_agent_binary};
+use super::discovery::{self, ANTIGRAVITY_SPEC, Located};
+use super::runner::{self, RunSpec};
+use super::types::{AgentAvailability, AgentInfo, AgentModel};
+use super::{RunRequest, prelude, valid_model};
 use crate::error::{AppError, AppResult};
-use crate::platform::processes::ProcessManager;
-use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use std::time::Duration;
 
 pub struct AntigravityDriver;
 
+pub const INTEGRATION: &str = "agy -p (CLI oficial do Antigravity, modo print, sandbox)";
+
+/// `agy models` imprime linhas `id<TAB>nome`, precedidas de mensagens de progresso.
+pub fn parse_models(stdout: &str) -> Vec<AgentModel> {
+    stdout
+        .lines()
+        .filter_map(|l| {
+            let (id, name) = l.split_once('\t')?;
+            let id = id.trim();
+            let name = name.trim();
+            if id.is_empty() || name.is_empty() || !valid_model(id) {
+                return None;
+            }
+            Some(AgentModel {
+                id: id.to_string(),
+                name: name.to_string(),
+                description: None,
+            })
+        })
+        .collect()
+}
+
+pub fn parse_output(stdout: &str) -> AppResult<String> {
+    let t = stdout.trim();
+    if t.is_empty() {
+        return Err(AppError::Internal(
+            "Antigravity retornou texto vazio.".into(),
+        ));
+    }
+    Ok(t.to_string())
+}
+
 impl AntigravityDriver {
-    pub fn find_binary() -> Option<PathBuf> {
-        find_agent_binary(
-            "agy",
-            &[".local/bin/agy", "AppData/Local/Programs/agy/agy.exe"],
-        )
-    }
-
     pub async fn detect() -> AgentInfo {
-        let bin_path = Self::find_binary();
-        let Some(bin) = bin_path else {
-            return AgentInfo {
-                id: "antigravity".into(),
-                name: "Google Antigravity".into(),
-                binary_path: None,
-                version: None,
-                auth_status: AgentAuthStatus::NotInstalled,
-                account_info: None,
-                default_model: Some("gemini-3.8-flash-high".into()),
-                available_models: vec![],
-                supports_streaming: true,
-                is_subscription: true,
+        Self::detect_with(discovery::locate(&ANTIGRAVITY_SPEC).await).await
+    }
+
+    pub async fn detect_with(located: Located) -> AgentInfo {
+        let (mut info, bin) =
+            match prelude("antigravity", "Google Antigravity", INTEGRATION, located) {
+                Ok(v) => v,
+                Err(done) => return done,
             };
-        };
-
-        let bin_str = bin.to_string_lossy().to_string();
-
-        // Check models via `agy models`
-        let mut models_cmd = Command::new(&bin);
-        models_cmd.arg("models");
-        ProcessManager::configure_command(&mut models_cmd);
-
-        let mut available_models = Vec::new();
-        let mut auth_status = AgentAuthStatus::Unauthenticated;
-        let mut account_info = None;
-
-        if let Ok(Ok(out)) =
-            tokio::time::timeout(tokio::time::Duration::from_secs(3), models_cmd.output()).await
-        {
-            let stdout_str = String::from_utf8_lossy(&out.stdout);
-            for line in stdout_str.lines() {
-                let trimmed = line.trim();
-                if trimmed.starts_with('⠋')
-                    || trimmed.starts_with('⠙')
-                    || trimmed.starts_with('⠹')
-                    || trimmed.starts_with('⠸')
-                    || trimmed.starts_with('⠼')
-                    || trimmed.starts_with('⠴')
-                    || trimmed.starts_with('⠦')
-                    || trimmed.starts_with('⠧')
-                    || trimmed.starts_with('⠇')
-                    || trimmed.starts_with('⠏')
-                {
-                    continue;
-                }
-                let parts: Vec<&str> = trimmed.split_whitespace().collect();
-                if parts.len() >= 2 {
-                    let id = parts[0];
-                    let name = parts[1..].join(" ");
-                    if id.contains("gemini") || id.contains("claude") || id.contains("gpt") {
-                        available_models.push(AgentModel {
-                            id: id.to_string(),
-                            name,
-                            description: Some(
-                                "Disponível via assinatura Google Antigravity".into(),
-                            ),
-                        });
-                    }
-                }
-            }
-
-            if !available_models.is_empty() {
-                auth_status = AgentAuthStatus::Authenticated;
-                account_info = Some("Google Antigravity (Subscription Active)".into());
-            }
-        }
-
-        if available_models.is_empty() {
-            available_models = vec![
-                AgentModel {
-                    id: "gemini-3.8-flash-high".into(),
-                    name: "Gemini 3.8 Flash (High)".into(),
-                    description: Some("Alta velocidade e raciocínio multimodal refinado".into()),
-                },
-                AgentModel {
-                    id: "claude-sonnet-4-6".into(),
-                    name: "Claude Sonnet 4.6 (Thinking)".into(),
-                    description: Some(
-                        "Direção criativa detalhada e raciocínio visual apurado".into(),
-                    ),
-                },
-                AgentModel {
-                    id: "claude-opus-4-6-thinking".into(),
-                    name: "Claude Opus 4.6 (Thinking)".into(),
-                    description: Some(
-                        "Capacidade máxima de concepção de campanhas e narrativa".into(),
-                    ),
-                },
-            ];
-        }
-
-        AgentInfo {
-            id: "antigravity".into(),
-            name: "Google Antigravity".into(),
-            binary_path: Some(bin_str),
-            version: Some("1.4.10".into()),
-            auth_status,
-            account_info,
-            default_model: Some("gemini-3.8-flash-high".into()),
-            available_models,
-            supports_streaming: true,
-            is_subscription: true,
-        }
-    }
-
-    pub async fn execute_prompt(
-        prompt: &str,
-        model: Option<&str>,
-        system_instruction: Option<&str>,
-    ) -> AppResult<String> {
-        Self::execute_prompt_with_images(prompt, model, system_instruction, &[]).await
-    }
-
-    pub async fn execute_prompt_with_images(
-        prompt: &str,
-        model: Option<&str>,
-        system_instruction: Option<&str>,
-        image_paths: &[String],
-    ) -> AppResult<String> {
-        let bin = Self::find_binary().ok_or_else(|| {
-            AppError::Internal("Binário do Google Antigravity (agy) não encontrado".into())
-        })?;
-
-        let mut full_prompt = String::new();
-        if let Some(sys) = system_instruction {
-            full_prompt.push_str(sys);
-            full_prompt.push_str("\n\n---\n\n");
-        }
-
-        if !image_paths.is_empty() {
-            full_prompt.push_str("[ARQUIVOS DE IMAGEM PARA ANÁLISE MULTIMODAL]:\n");
-            for p in image_paths {
-                full_prompt.push_str(&format!("- {}\n", p));
-            }
-            full_prompt.push_str("Por favor, examine visualmente as imagens acima para orientar as decisões criativas.\n\n");
-        }
-
-        full_prompt.push_str(prompt);
-
-        let mut cmd = Command::new(bin);
-        cmd.arg("-p");
-        if let Some(m) = model {
-            cmd.arg("--model");
-            cmd.arg(m);
-        }
-        cmd.arg(&full_prompt);
-
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-        ProcessManager::configure_command(&mut cmd);
-
-        let mut child = cmd.spawn().map_err(|e| {
-            AppError::Internal(format!("Falha ao iniciar processo do Antigravity: {}", e))
-        })?;
-
-        let stdout = child.stdout.take().ok_or_else(|| {
-            AppError::Internal("Não foi possível capturar stdout do Antigravity".into())
-        })?;
-
-        let mut reader = BufReader::new(stdout).lines();
-        let mut output_lines = Vec::new();
-
-        while let Ok(Some(line)) = reader.next_line().await {
-            output_lines.push(line);
-        }
-
-        let status = child
-            .wait()
+        info.supports_streaming = false;
+        info.is_subscription = true;
+        info.version = runner::probe(&bin, &["--version"], Duration::from_secs(8))
             .await
-            .map_err(|e| AppError::Internal(format!("Falha ao aguardar Antigravity: {}", e)))?;
+            .ok()
+            .filter(|o| o.exit_code == Some(0))
+            .map(|o| o.stdout.trim().to_string());
 
-        if !status.success() && output_lines.is_empty() {
-            return Err(AppError::Internal("Execução do Antigravity falhou".into()));
+        // `agy models` consulta a rede (~2 s); timeout folgado.
+        match runner::probe(&bin, &["models"], Duration::from_secs(25)).await {
+            Ok(out) if out.exit_code == Some(0) => {
+                let models = parse_models(&out.stdout);
+                if models.is_empty() {
+                    info.detail = Some("`agy models` não retornou modelos; verifique o login no aplicativo Antigravity.".into());
+                    info.set_availability(AgentAvailability::CheckError);
+                } else {
+                    info.default_model = None;
+                    info.available_models = models;
+                    info.auth_method = Some("unknown".into());
+                    info.detail = Some("A CLI `agy` não possui comando de status de login. A lista de modelos foi obtida, mas a autenticação só é confirmada ao executar um prompt (que consome cota).".into());
+                    info.set_availability(AgentAvailability::AuthUnverified);
+                }
+            }
+            Ok(out) => {
+                info.detail = Some(format!(
+                    "`agy models` falhou: {}",
+                    runner::safe_snippet(&format!("{} {}", out.stdout, out.stderr), 200)
+                ));
+                info.set_availability(AgentAvailability::CheckError);
+            }
+            Err(e) => {
+                info.detail = Some(format!("Falha ao consultar modelos: {e}"));
+                info.set_availability(AgentAvailability::CheckError);
+            }
         }
+        info
+    }
 
-        let result = output_lines.join("\n").trim().to_string();
-        if result.is_empty() {
-            return Err(AppError::Internal(
-                "Antigravity retornou texto vazio".into(),
-            ));
+    pub fn build_spec(bin: std::path::PathBuf, req: &RunRequest) -> AppResult<RunSpec> {
+        let mut args: Vec<String> = vec![
+            "--sandbox".into(),
+            "--output-format".into(),
+            "text".into(),
+            "--print-timeout".into(),
+            format!("{}s", req.timeout.as_secs()),
+        ];
+        if let Some(m) = req.model.as_deref().filter(|m| !m.is_empty()) {
+            if !valid_model(m) {
+                return Err(AppError::InvalidInput(
+                    "Identificador de modelo inválido.".into(),
+                ));
+            }
+            args.push("--model".into());
+            args.push(m.to_string());
         }
-
-        Ok(result)
+        let mut prompt = String::new();
+        if !req.images.is_empty() {
+            prompt.push_str("[ARQUIVOS DE IMAGEM PARA ANÁLISE]:\n");
+            for p in &req.images {
+                prompt.push_str(&format!("- {p}\n"));
+            }
+            prompt.push('\n');
+        }
+        prompt.push_str(&req.full_prompt());
+        // `-p` recebe o prompt como valor (a CLI não documenta leitura por stdin).
+        args.push("-p".into());
+        args.push(prompt);
+        let mut spec = RunSpec::new(bin, args);
+        spec.cwd = Some(runner::isolated_workspace()?);
+        spec.timeout = req.timeout;
+        Ok(spec)
     }
 }

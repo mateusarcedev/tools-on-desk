@@ -346,6 +346,17 @@ impl MotionDirector {
         let skills = self.skill_manager.list_skills(None, None);
         let enabled_skills: Vec<&CreativeSkill> = skills.iter().filter(|s| s.enabled).collect();
 
+        // Agente local escolhido explicitamente: sem fallback silencioso (erros são mostrados).
+        if let Some(agent_id) = briefing
+            .agent_id
+            .as_deref()
+            .filter(|a| !a.is_empty() && *a != "nvidia")
+        {
+            return self
+                .generate_with_agent(agent_id, briefing, &enabled_skills)
+                .await;
+        }
+
         // Try NVIDIA LLM first
         let key_opt = SecureVault::get_secret(app_data_dir, NVIDIA_KEY_SECRET_NAME)?;
         if let Some(key) = key_opt {
@@ -370,13 +381,7 @@ impl MotionDirector {
         self.generate_local_plan(briefing, &enabled_skills)
     }
 
-    async fn generate_with_llm(
-        &self,
-        _app_data_dir: &Path,
-        briefing: &MotionBriefing,
-        skills: &[&CreativeSkill],
-        api_key: &str,
-    ) -> AppResult<MotionDirectorPlan> {
+    fn build_system_prompt(briefing: &MotionBriefing, skills: &[&CreativeSkill]) -> String {
         let skills_summary: String = skills
             .iter()
             .map(|s| format!("- **{}**: {}", s.name, s.description))
@@ -394,7 +399,7 @@ impl MotionDirector {
                 .join("\n")
         };
 
-        let system_prompt = format!(
+        format!(
             r#"You are the Motion Director for ToolsOnDesk Creative Studio.
 Your job is to create a complete, structured motion design plan from a user briefing.
 
@@ -530,7 +535,73 @@ Generate a professional motion design plan now."#,
             brand = briefing.brand_identity.clone().unwrap_or_default(),
             skills_summary = skills_summary,
             references_summary = references_summary,
+        )
+    }
+
+    async fn generate_with_agent(
+        &self,
+        agent_id: &str,
+        briefing: &MotionBriefing,
+        skills: &[&CreativeSkill],
+    ) -> AppResult<MotionDirectorPlan> {
+        let system_prompt = Self::build_system_prompt(briefing, skills).replace(
+            "\"generator\": \"nvidia_llm\"",
+            &format!("\"generator\": \"agent:{agent_id}\""),
         );
+        let req = crate::engines::agents::RunRequest {
+            prompt: "Generate the motion design plan as JSON only.".into(),
+            model: briefing.agent_model.clone(),
+            system_instruction: Some(system_prompt),
+            images: vec![],
+            timeout: crate::engines::agents::runner::clamp_timeout(Some(300)),
+        };
+        let text = crate::engines::AgentManager::execute(
+            agent_id,
+            req,
+            briefing.agent_run_id.as_deref(),
+            &|_| {},
+        )
+        .await?;
+        let mut plan = Self::parse_agent_plan(&text)?;
+        plan.metadata.generator = format!("agent:{agent_id}");
+        Ok(plan)
+    }
+
+    /// Extrai o objeto JSON da resposta (aceita cercas ```json e texto ao redor) e valida o plano.
+    pub fn parse_agent_plan(text: &str) -> AppResult<MotionDirectorPlan> {
+        let start = text.find('{');
+        let end = text.rfind('}');
+        let (Some(s), Some(e)) = (start, end) else {
+            return Err(AppError::Creative(
+                "O agente não retornou um objeto JSON de plano.".into(),
+            ));
+        };
+        if e <= s {
+            return Err(AppError::Creative(
+                "Resposta do agente sem JSON válido.".into(),
+            ));
+        }
+        let plan: MotionDirectorPlan = serde_json::from_str(&text[s..=e]).map_err(|err| {
+            AppError::Creative(format!(
+                "JSON do agente não corresponde ao esquema do plano: {err}"
+            ))
+        })?;
+        if plan.scenes.is_empty() {
+            return Err(AppError::Creative(
+                "O plano do agente não contém cenas.".into(),
+            ));
+        }
+        Ok(plan)
+    }
+
+    async fn generate_with_llm(
+        &self,
+        _app_data_dir: &Path,
+        briefing: &MotionBriefing,
+        skills: &[&CreativeSkill],
+        api_key: &str,
+    ) -> AppResult<MotionDirectorPlan> {
+        let system_prompt = Self::build_system_prompt(briefing, skills);
 
         let client = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(60))
@@ -1736,6 +1807,15 @@ pub struct MotionBriefing {
     pub audience: Option<String>,
     pub brand_identity: Option<String>,
     pub references: Vec<ReferenceInput>,
+    /// Agente local escolhido para planejar (claude_code | codex | antigravity | opencode).
+    /// `None` ou `"nvidia"` mantém o fluxo original (NVIDIA → plano local).
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub agent_model: Option<String>,
+    /// Id para cancelar a execução do agente (`cancel_agent_run`).
+    #[serde(default)]
+    pub agent_run_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

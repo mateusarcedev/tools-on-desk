@@ -24,6 +24,9 @@ async fn test_motion_render_full_video() {
         audience: Some("Desenvolvedores e criadores".to_string()),
         brand_identity: Some("ToolsOnDesk - Verde Menta #15F5BA, Grafite #0B0F10".to_string()),
         references: vec![],
+        agent_id: None,
+        agent_model: None,
+        agent_run_id: None,
     };
 
     println!("Generating plan...");

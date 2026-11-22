@@ -32,6 +32,9 @@ async fn test_real_asset_in_composition() {
             file_type: "image".to_string(),
             purpose: "brand_identity".to_string(),
         }],
+        agent_id: None,
+        agent_model: None,
+        agent_run_id: None,
     };
 
     let director = MotionDirector::new();

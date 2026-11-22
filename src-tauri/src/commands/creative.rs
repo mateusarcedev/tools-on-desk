@@ -769,7 +769,9 @@ mod creative_asset_storage_tests {
 
 #[tauri::command]
 pub async fn list_agent_engines() -> Result<Vec<AgentInfo>, AppError> {
-    Ok(AgentManager::list_agents().await)
+    let mut all = AgentManager::list_agents().await;
+    all.extend(AgentManager::api_providers());
+    Ok(all)
 }
 
 #[tauri::command]
@@ -778,19 +780,39 @@ pub async fn get_agent_engine_status(agent_id: String) -> Result<AgentInfo, AppE
 }
 
 #[tauri::command]
-pub async fn execute_agent_prompt(payload: ExecuteAgentPromptPayload) -> Result<String, AppError> {
-    AgentManager::execute_prompt(
-        &payload.agent_id,
+pub async fn execute_agent_prompt(
+    app: AppHandle,
+    payload: ExecuteAgentPromptPayload,
+) -> Result<String, AppError> {
+    use tauri::Emitter;
+    let mut req = crate::engines::agents::RunRequest::new(
         &payload.prompt,
         payload.model.as_deref(),
         payload.system_instruction.as_deref(),
-    )
-    .await
+    );
+    req.timeout = crate::engines::agents::runner::clamp_timeout(payload.timeout_secs);
+    let emit = move |ev: crate::engines::agents::AgentRunEvent| {
+        let _ = app.emit("agent-run-event", ev);
+    };
+    AgentManager::execute(&payload.agent_id, req, payload.run_id.as_deref(), &emit).await
+}
+
+/// Cancela uma execução de agente ativa (encerra a árvore de processos).
+#[tauri::command]
+pub fn cancel_agent_run(run_id: String) -> Result<bool, AppError> {
+    Ok(crate::engines::agents::runner::cancel_run(&run_id))
+}
+
+/// Define (ou limpa, com `path = null`) o executável de um agente, validado.
+#[tauri::command]
+pub fn set_agent_binary_override(agent_id: String, path: Option<String>) -> Result<(), AppError> {
+    AgentManager::set_binary_override(&agent_id, path.as_deref())
 }
 
 #[tauri::command]
 pub async fn enhance_image_prompt(
     agent_id: String,
+    model: Option<String>,
     prompt: String,
     style: Option<String>,
     aspect_ratio: Option<String>,
@@ -799,6 +821,7 @@ pub async fn enhance_image_prompt(
     let refs = references.unwrap_or_default();
     AgentManager::enhance_image_prompt(
         &agent_id,
+        model.as_deref(),
         &prompt,
         style.as_deref(),
         aspect_ratio.as_deref(),

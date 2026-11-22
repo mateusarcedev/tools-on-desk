@@ -1,203 +1,201 @@
-use crate::engines::agents::types::{AgentAuthStatus, AgentInfo, AgentModel, find_agent_binary};
+use super::discovery::{self, CODEX_SPEC, Located};
+use super::runner::{self, RunSpec};
+use super::types::{AgentAvailability, AgentInfo};
+use super::{RunRequest, prelude, valid_model};
 use crate::error::{AppError, AppResult};
-use crate::platform::processes::ProcessManager;
-use std::path::PathBuf;
-use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
+use std::time::Duration;
 
 pub struct CodexDriver;
 
-impl CodexDriver {
-    pub fn find_binary() -> Option<PathBuf> {
-        find_agent_binary(
-            "codex",
-            &[
-                ".local/bin/codex",
-                ".cargo/bin/codex",
-                "AppData/Local/Programs/Codex/codex.exe",
-            ],
-        )
-    }
+pub const INTEGRATION: &str = "codex exec --json (CLI oficial, sandbox somente leitura)";
 
-    pub async fn detect() -> AgentInfo {
-        let bin_path = Self::find_binary();
-        let Some(bin) = bin_path else {
-            return AgentInfo {
-                id: "codex".into(),
-                name: "OpenAI Codex".into(),
-                binary_path: None,
-                version: None,
-                auth_status: AgentAuthStatus::NotInstalled,
-                account_info: None,
-                default_model: Some("gpt-6-sol".into()),
-                available_models: vec![],
-                supports_streaming: true,
-                is_subscription: true,
-            };
+#[derive(Debug, PartialEq, Eq)]
+pub enum CodexLogin {
+    ChatGpt,
+    ApiKey,
+    LoggedInOther,
+    NotLoggedIn,
+    Unknown,
+}
+
+/// Interpreta `codex login status` (exit 0 = logado; texto indica o método).
+pub fn parse_login_status(exit_code: Option<i32>, text: &str) -> CodexLogin {
+    let t = text.to_lowercase();
+    if exit_code == Some(0) {
+        if t.contains("chatgpt") {
+            CodexLogin::ChatGpt
+        } else if t.contains("api key") || t.contains("apikey") {
+            CodexLogin::ApiKey
+        } else {
+            CodexLogin::LoggedInOther
+        }
+    } else if t.contains("not logged in") || t.contains("not signed in") {
+        CodexLogin::NotLoggedIn
+    } else {
+        CodexLogin::Unknown
+    }
+}
+
+/// Extrai a última mensagem do agente (ou o erro) do JSONL de `codex exec --json`.
+/// Chama `on_message` a cada mensagem completa recebida.
+pub fn parse_jsonl(stdout: &str) -> AppResult<String> {
+    let mut last = String::new();
+    let mut failure: Option<String> = None;
+    for line in stdout.lines() {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
         };
-
-        let bin_str = bin.to_string_lossy().to_string();
-
-        // Get version
-        let mut ver_cmd = Command::new(&bin);
-        ver_cmd.arg("--version");
-        ProcessManager::configure_command(&mut ver_cmd);
-        let version =
-            match tokio::time::timeout(tokio::time::Duration::from_secs(3), ver_cmd.output()).await
-            {
-                Ok(Ok(out)) if out.status.success() => {
-                    let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                    Some(s)
-                }
-                _ => None,
-            };
-
-        // Check auth status via `codex doctor`
-        let mut doc_cmd = Command::new(&bin);
-        doc_cmd.arg("doctor");
-        ProcessManager::configure_command(&mut doc_cmd);
-
-        let mut auth_status = AgentAuthStatus::Unauthenticated;
-        let mut account_info = None;
-
-        if let Ok(Ok(out)) =
-            tokio::time::timeout(tokio::time::Duration::from_secs(3), doc_cmd.output()).await
-        {
-            let stdout_str = String::from_utf8_lossy(&out.stdout);
-            let stderr_str = String::from_utf8_lossy(&out.stderr);
-            let combined = format!("{}\n{}", stdout_str, stderr_str);
-
-            if combined.contains("stored auth mode: chatgpt")
-                || combined.contains("stored ChatGPT tokens: true")
-            {
-                auth_status = AgentAuthStatus::Authenticated;
-                account_info = Some("ChatGPT Subscription (Codex App-Server Active)".into());
-            } else if combined.contains("logged in") || combined.contains("Authenticated") {
-                auth_status = AgentAuthStatus::Authenticated;
-                account_info = Some("ChatGPT / OpenAI Active".into());
-            }
-        }
-
-        let available_models = vec![
-            AgentModel {
-                id: "gpt-6-sol".into(),
-                name: "GPT-6 Sol (ChatGPT Pro/Plus)".into(),
-                description: Some("Modelo de alto raciocínio oficial do Codex para diretrizes e raciocínio criativo".into()),
-            },
-            AgentModel {
-                id: "o3-mini".into(),
-                name: "OpenAI o3-mini".into(),
-                description: Some("Raciocínio analítico rápido e estruturado".into()),
-            },
-            AgentModel {
-                id: "gpt-5.4-mini".into(),
-                name: "GPT-5.4 Mini".into(),
-                description: Some("Geração ágil com baixo consumo de cotas".into()),
-            },
-        ];
-
-        AgentInfo {
-            id: "codex".into(),
-            name: "OpenAI Codex".into(),
-            binary_path: Some(bin_str),
-            version,
-            auth_status,
-            account_info,
-            default_model: Some("gpt-6-sol".into()),
-            available_models,
-            supports_streaming: true,
-            is_subscription: true,
-        }
-    }
-
-    pub async fn execute_prompt(
-        prompt: &str,
-        model: Option<&str>,
-        system_instruction: Option<&str>,
-    ) -> AppResult<String> {
-        Self::execute_prompt_with_images(prompt, model, system_instruction, &[]).await
-    }
-
-    pub async fn execute_prompt_with_images(
-        prompt: &str,
-        model: Option<&str>,
-        system_instruction: Option<&str>,
-        image_paths: &[String],
-    ) -> AppResult<String> {
-        let bin = Self::find_binary().ok_or_else(|| {
-            AppError::Internal("Binário do Codex não encontrado no sistema".into())
-        })?;
-
-        let mut full_prompt = String::new();
-        if let Some(sys) = system_instruction {
-            full_prompt.push_str(sys);
-            full_prompt.push_str("\n\n---\n\n");
-        }
-        full_prompt.push_str(prompt);
-
-        let mut cmd = Command::new(bin);
-        cmd.arg("exec");
-        cmd.arg("--json");
-        cmd.arg("--ephemeral");
-        if let Some(m) = model {
-            cmd.arg("-m");
-            cmd.arg(m);
-        }
-        for img in image_paths {
-            if std::path::Path::new(img).exists() {
-                cmd.arg("-i");
-                cmd.arg(img);
-            }
-        }
-        cmd.arg(&full_prompt);
-
-        cmd.stdout(Stdio::piped());
-        cmd.stderr(Stdio::piped());
-        ProcessManager::configure_command(&mut cmd);
-
-        let mut child = cmd.spawn().map_err(|e| {
-            AppError::Internal(format!("Falha ao iniciar processo do Codex: {}", e))
-        })?;
-
-        let stdout = child.stdout.take().ok_or_else(|| {
-            AppError::Internal("Não foi possível capturar stdout do Codex".into())
-        })?;
-
-        let mut reader = BufReader::new(stdout).lines();
-        let mut final_response = String::new();
-
-        while let Ok(Some(line)) = reader.next_line().await {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
-                let event_type = val.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                if event_type == "item.completed" {
-                    if let Some(item) = val.get("item") {
-                        if item.get("type").and_then(|v| v.as_str()) == Some("agent_message") {
-                            if let Some(text) = item.get("text").and_then(|v| v.as_str()) {
-                                final_response = text.to_string();
-                            }
+        match v.get("type").and_then(|t| t.as_str()) {
+            Some("item.completed") => {
+                if let Some(item) = v.get("item") {
+                    if item.get("type").and_then(|t| t.as_str()) == Some("agent_message") {
+                        if let Some(t) = item.get("text").and_then(|t| t.as_str()) {
+                            last = t.to_string();
                         }
                     }
                 }
             }
+            Some("turn.failed") | Some("error") => {
+                let msg = v
+                    .pointer("/error/message")
+                    .or_else(|| v.get("message"))
+                    .and_then(|m| m.as_str())
+                    .unwrap_or("falha sem detalhes");
+                failure = Some(msg.to_string());
+            }
+            _ => {}
         }
+    }
+    if !last.trim().is_empty() {
+        return Ok(last.trim().to_string());
+    }
+    match failure {
+        Some(f) => Err(AppError::Internal(format!(
+            "Codex falhou: {}",
+            runner::safe_snippet(&f, 300)
+        ))),
+        None => Err(AppError::Internal(
+            "Codex não retornou mensagem de resposta.".into(),
+        )),
+    }
+}
 
-        let status = child.wait().await.map_err(|e| {
-            AppError::Internal(format!("Falha ao aguardar processo do Codex: {}", e))
-        })?;
+/// Texto de uma linha JSONL que seja mensagem completa (para streaming de progresso).
+pub fn message_from_line(line: &str) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(line).ok()?;
+    if v.get("type")?.as_str()? != "item.completed" {
+        return None;
+    }
+    let item = v.get("item")?;
+    if item.get("type")?.as_str()? != "agent_message" {
+        return None;
+    }
+    item.get("text")?.as_str().map(|s| s.to_string())
+}
 
-        if !status.success() && final_response.is_empty() {
-            return Err(AppError::Internal(
-                "Processo do Codex finalizou com código de erro".into(),
-            ));
+impl CodexDriver {
+    pub async fn detect() -> AgentInfo {
+        Self::detect_with(discovery::locate(&CODEX_SPEC).await).await
+    }
+
+    pub async fn detect_with(located: Located) -> AgentInfo {
+        let (mut info, bin) = match prelude("codex", "OpenAI Codex", INTEGRATION, located) {
+            Ok(v) => v,
+            Err(done) => return done,
+        };
+        info.supports_streaming = true;
+        info.login_hint = Some("codex login".into());
+        if std::env::var_os("OPENAI_API_KEY").is_some() {
+            info.warnings.push("OPENAI_API_KEY definida: pode alterar o método de autenticação/cobrança dependendo da configuração do Codex.".into());
         }
+        info.version = runner::probe(&bin, &["--version"], Duration::from_secs(8))
+            .await
+            .ok()
+            .filter(|o| o.exit_code == Some(0))
+            .map(|o| o.stdout.trim().to_string());
 
-        if final_response.is_empty() {
-            return Err(AppError::Internal(
-                "Codex não retornou mensagem de resposta".into(),
-            ));
+        match runner::probe(&bin, &["login", "status"], Duration::from_secs(15)).await {
+            Ok(out) => {
+                let text = format!("{}\n{}", out.stdout, out.stderr);
+                match parse_login_status(out.exit_code, &text) {
+                    CodexLogin::ChatGpt => {
+                        info.is_subscription = true;
+                        info.auth_method = Some("subscription".into());
+                        info.account_info = Some("Login ChatGPT (assinatura)".into());
+                        info.detail = Some("Login confirmado por `codex login status`.".into());
+                        info.set_availability(AgentAvailability::Ready);
+                    }
+                    CodexLogin::ApiKey => {
+                        info.auth_method = Some("api_key".into());
+                        info.account_info = Some("Login por chave de API OpenAI".into());
+                        info.warnings.push(
+                            "Autenticado por API key: o uso é cobrado por token pela API.".into(),
+                        );
+                        info.set_availability(AgentAvailability::Ready);
+                    }
+                    CodexLogin::LoggedInOther => {
+                        info.auth_method = Some("unknown".into());
+                        info.account_info =
+                            Some("Autenticado (método não informado pela CLI)".into());
+                        info.set_availability(AgentAvailability::Ready);
+                    }
+                    CodexLogin::NotLoggedIn => {
+                        info.detail = Some(
+                            "Instalado, mas sem login. Execute `codex login` no terminal.".into(),
+                        );
+                        info.set_availability(AgentAvailability::Unauthenticated);
+                    }
+                    CodexLogin::Unknown => {
+                        info.detail = Some(format!(
+                            "Resposta inesperada de `codex login status`: {}",
+                            runner::safe_snippet(&text, 200)
+                        ));
+                        info.set_availability(AgentAvailability::CheckError);
+                    }
+                }
+            }
+            Err(e) => {
+                info.detail = Some(format!("Falha ao verificar autenticação: {e}"));
+                info.set_availability(AgentAvailability::CheckError);
+            }
         }
+        // Sem lista de modelos inventada: o Codex usa o modelo padrão da conta quando nenhum é informado.
+        info
+    }
 
-        Ok(final_response)
+    pub fn build_spec(bin: std::path::PathBuf, req: &RunRequest) -> AppResult<RunSpec> {
+        let cwd = runner::isolated_workspace()?;
+        let mut args: Vec<String> = vec![
+            "exec".into(),
+            "--json".into(),
+            "--ephemeral".into(),
+            "--skip-git-repo-check".into(),
+            "-s".into(),
+            "read-only".into(),
+            "-C".into(),
+            cwd.to_string_lossy().to_string(),
+        ];
+        if let Some(m) = req.model.as_deref().filter(|m| !m.is_empty()) {
+            if !valid_model(m) {
+                return Err(AppError::InvalidInput(
+                    "Identificador de modelo inválido.".into(),
+                ));
+            }
+            args.push("-m".into());
+            args.push(m.to_string());
+        }
+        for img in &req.images {
+            if std::path::Path::new(img).is_file() {
+                args.push("-i".into());
+                args.push(img.clone());
+            }
+        }
+        // "-" → o prompt é lido do stdin (não aparece em `ps`).
+        args.push("-".into());
+        let mut spec = RunSpec::new(bin, args);
+        spec.stdin = Some(req.full_prompt());
+        spec.cwd = Some(cwd);
+        spec.timeout = req.timeout;
+        Ok(spec)
     }
 }

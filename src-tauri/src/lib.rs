@@ -139,6 +139,8 @@ pub fn run() {
             commands::list_agent_engines,
             commands::get_agent_engine_status,
             commands::execute_agent_prompt,
+            commands::cancel_agent_run,
+            commands::set_agent_binary_override,
             commands::enhance_image_prompt,
             commands::inspect_reference_file,
             commands::inspect_reference_files_batch,
