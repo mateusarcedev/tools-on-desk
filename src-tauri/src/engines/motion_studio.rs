@@ -62,6 +62,22 @@ struct ProcessOutput {
     stderr: Vec<String>,
 }
 
+/// Result of [`MotionStudioManager::preview_html`]: the very HTML the exporter would render,
+/// with the Core modules embedded so the app webview can show it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionPreview {
+    pub html: String,
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    pub duration_sec: f32,
+    /// MOTION Core component ids used by the composition.
+    pub components: Vec<String>,
+    /// Non-fatal adapter notes (for example a legacy component id rendered natively).
+    pub diagnostics: Vec<serde_json::Value>,
+}
+
 pub struct MotionStudioManager;
 
 impl MotionStudioManager {
@@ -1068,6 +1084,110 @@ impl MotionStudioManager {
             }
         }
         out
+    }
+
+    /// Builds the preview page for a composition with the same adapter, Core runtime and approved
+    /// assets as [`Self::render_to_mp4`], without rendering anything. The error text starts with the
+    /// adapter's structured code in brackets, e.g. `[UNSUPPORTED_COMPONENT] ...`.
+    pub async fn preview_html(options: &RenderMotionOptions, db: &Db) -> AppResult<MotionPreview> {
+        let composition = Self::validate_options(options)?;
+        if !DependencyManager::is_motion_studio_installed() {
+            return Err(AppError::Dependency(
+                "[MOTION_RUNTIME_UNAVAILABLE] O Motion Studio ainda não foi preparado. Abra o Setup e use \"Preparar Motion Studio\".".into(),
+            ));
+        }
+        let runtime_dir = crate::platform::PathManager::motion_runtime_dir();
+        let node = DependencyManager::motion_node_binary()?;
+        let project_id = options
+            .project_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or("local-motion-project");
+        if !Self::valid_project_id(project_id) {
+            return Err(AppError::InvalidInput(
+                "ID do projeto MOTION inválido.".into(),
+            ));
+        }
+        let preview_root = crate::platform::PathManager::cache_dir().join("motion-preview");
+        fs::create_dir_all(&preview_root)?;
+        let work_dir = preview_root.join(Uuid::new_v4().to_string());
+        let assets_dir = work_dir.join("assets");
+        fs::create_dir_all(&assets_dir)?;
+        let result = async {
+            let source = Self::load_project_source(options, &composition, project_id, db).await?;
+            let mut render_source = source.clone();
+            let registered = db.list_creative_assets(None)?;
+            Self::copy_approved_assets(&composition, &mut render_source, &registered, &assets_dir)
+                .await?;
+            let adapter_dir = runtime_dir.join(".toolsondesk-adapter");
+            Self::write_adapter_runtime(&adapter_dir)?;
+            let input_path = work_dir.join("adapter-input.json");
+            let output_path = work_dir.join("preview.html");
+            let adapter_input = serde_json::json!({
+                "source": render_source.clone(),
+                "assets": render_source.assets.clone(),
+                "asset_roots": [assets_dir.to_string_lossy()],
+            });
+            Self::write_new_file(&input_path, &Self::serialize_json(&adapter_input)?)?;
+            let args = vec![
+                adapter_dir.join("motion_adapter_cli.mjs").into_os_string(),
+                "preview".into(),
+                runtime_dir.as_os_str().to_owned(),
+                input_path.as_os_str().to_owned(),
+                output_path.as_os_str().to_owned(),
+            ];
+            let cancel = Arc::new(AtomicBool::new(false));
+            let output = Self::run_process(
+                &node,
+                &args,
+                &runtime_dir,
+                None,
+                None,
+                &cancel,
+                "preview",
+                |_| {},
+            )
+            .await?;
+            let report: serde_json::Value = output
+                .stdout
+                .iter()
+                .rev()
+                .find_map(|line| serde_json::from_str(line.trim()).ok())
+                .ok_or_else(|| {
+                    AppError::Creative(
+                        "[PREVIEW_ERROR] O gerador de prévia não retornou um resultado.".into(),
+                    )
+                })?;
+            if report["status"] != "PASS" {
+                let code = report["code"].as_str().unwrap_or("PREVIEW_ERROR");
+                let message = report["message"].as_str().unwrap_or("Falha desconhecida.");
+                return Err(AppError::Creative(format!("[{code}] {message}")));
+            }
+            let html = fs::read_to_string(&output_path)?;
+            Ok(MotionPreview {
+                html,
+                width: composition.width,
+                height: composition.height,
+                fps: composition.fps,
+                duration_sec: composition.duration_sec,
+                components: report["components"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|item| item.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                diagnostics: report["diagnostics"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+            })
+        }
+        .await;
+        let _ = fs::remove_dir_all(&work_dir);
+        result
     }
 
     fn write_adapter_runtime(adapter_dir: &Path) -> AppResult<()> {

@@ -34,7 +34,7 @@ pub use motion::MotionEngine;
 pub use motion_director::{
     MotionBriefing, MotionDirector, MotionDirectorPlan, ReferenceInput, SceneConfig,
 };
-pub use motion_studio::MotionStudioManager;
+pub use motion_studio::{MotionPreview, MotionStudioManager};
 pub use nvidia::{NvidiaAIProvider, NvidiaValidationResult};
 pub use opencode::OpenCodeManager;
 pub use poster_engine::PosterEngine;

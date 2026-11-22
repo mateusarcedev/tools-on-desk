@@ -1950,4 +1950,40 @@ mod tests {
         assert_eq!(decoded.assets[0].sha256.len(), 64);
         assert_eq!(decoded.agent.skill, "explainer-motion");
     }
+
+    #[tokio::test]
+    async fn motion_preview_reports_a_structured_error_when_the_runtime_is_not_prepared() {
+        use crate::domain::RenderMotionOptions;
+        let db = Db::new_in_memory().unwrap();
+        let composition = serde_json::json!({
+            "id": "p", "title": "p", "width": 640, "height": 360, "fps": 25, "duration_sec": 2.0,
+            "background_color": "#0B0F10",
+            "scenes": [{ "id": "s", "title": "s", "start_time": 0.0, "duration_sec": 2.0, "layers": [] }],
+            "audio_track": null
+        });
+        let options = RenderMotionOptions {
+            project_id: None,
+            source_json: None,
+            composition_json: composition.to_string(),
+            output_filename: "preview.mp4".into(),
+            format: "mp4".into(),
+            quality: "standard".into(),
+        };
+        // A broken composition is rejected before anything else runs.
+        let mut broken = options.clone();
+        broken.composition_json = "{not json".into();
+        assert!(
+            crate::engines::MotionStudioManager::preview_html(&broken, &db)
+                .await
+                .is_err()
+        );
+        if crate::engines::DependencyManager::is_motion_studio_installed() {
+            return; // runtime present on this machine: the check below only applies to clean ones
+        }
+        let error = crate::engines::MotionStudioManager::preview_html(&options, &db)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("[MOTION_RUNTIME_UNAVAILABLE]"), "{error}");
+    }
 }

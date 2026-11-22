@@ -471,6 +471,15 @@ pub async fn render_motion_project(
     Ok(task_id)
 }
 
+/// Preview page for a composition: the same HTML the exporter renders (see `MotionPreview`).
+#[tauri::command]
+pub async fn motion_preview_html(
+    db: State<'_, Db>,
+    options: RenderMotionOptions,
+) -> Result<crate::engines::MotionPreview, AppError> {
+    MotionStudioManager::preview_html(&options, &db).await
+}
+
 #[tauri::command]
 pub fn export_remotion_project(composition_json: String) -> Result<String, AppError> {
     let composition: MotionComposition = serde_json::from_str(&composition_json)
