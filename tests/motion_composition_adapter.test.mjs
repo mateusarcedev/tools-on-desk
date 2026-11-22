@@ -4,6 +4,8 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { compositionToMotionHtml } from '../scripts/motion_composition_adapter.mjs';
 
 // The adapter needs the managed @technomanceer/motion-core 1.1.1 runtime laid out as
@@ -134,6 +136,75 @@ test('renders legacy component ids on native layers with a diagnostic and still 
   await assert.rejects(compositionToMotionHtml(composition([
     layer('component', { id: 'bad2', component_type: 'animatedgrid', component_data: {} }),
   ]), { coreRoot }), (error) => error.code === 'UNSUPPORTED_COMPONENT');
+});
+
+test('image-reveal uses only approved assets and never loads paths or external URLs', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'motion-adapter-reveal-'));
+  try {
+    const assetRoot = path.join(root, 'assets');
+    await mkdir(assetRoot);
+    const imagePath = path.join(assetRoot, 'photo.png');
+    await writeFile(imagePath, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/lT8AAAAASUVORK5CYII=', 'base64'));
+    const reveal = (overrides = {}) => layer('component', { id: 'reveal', component_type: 'image-reveal', component_data: { alt: 'Foto' }, ...overrides });
+
+    const ok = await compositionToMotionHtml(composition([reveal({ asset_id: 'photo-1' })]), { coreRoot, assetRoot, assets: [{ id: 'photo-1', file_path: imagePath }] });
+    assert.match(ok.html, /data:image\/png;base64,/);
+    assert.doesNotMatch(ok.html, /asset:photo-1/, 'the placeholder must not leak into the output');
+    assert.equal(ok.manifest.components[0].component, 'image-reveal');
+    assert.equal(ok.manifest.assets[0].id, 'photo-1');
+
+    // No asset mapped: structured error, not a silently blank component.
+    await assert.rejects(compositionToMotionHtml(composition([reveal()]), { coreRoot, assetRoot, assets: [] }),
+      (error) => error.code === 'ASSET_NOT_MAPPED' && /layer reveal/.test(error.message));
+    // A path or URL in component_data.src is ignored for loading (CSP would block it): still needs an asset.
+    await assert.rejects(compositionToMotionHtml(composition([reveal({ component_data: { src: 'https://example.invalid/x.png' } })]), { coreRoot, assetRoot, assets: [] }),
+      (error) => error.code === 'ASSET_NOT_MAPPED');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('preview mode embeds the Core modules, needs no import map and keeps the export identical otherwise', async () => {
+  const layers = [layer('shape', { id: 'card', background_color: '#141A1C' }), layer('component', { id: 'counter', component_type: 'animated-counter', component_data: { label: 'x', from: 0, value: 3 } })];
+  const exported = await compositionToMotionHtml(composition(layers), { coreRoot });
+  const preview = await compositionToMotionHtml(composition(layers), { coreRoot, preview: true });
+  assert.match(exported.html, /from '@technomanceer\/motion-core\/frame'/);
+  assert.doesNotMatch(preview.html, /from '@technomanceer\/motion-core/);
+  assert.match(preview.html, /__MOTION_DRIVEN__=true/);
+  assert.match(preview.html, /createMotionDriver/);
+  assert.doesNotMatch(preview.html, /<\/script>[^<]*\*\//, 'embedded sources must not close the script block');
+  assert.deepEqual(preview.manifest.components.map((c) => c.component), exported.manifest.components.map((c) => c.component));
+  assert.deepEqual(preview.manifest.layerIds, exported.manifest.layerIds);
+});
+
+test('adapter CLI preview action reports PASS with the used components and FAIL with the structured code', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'motion-cli-preview-'));
+  const cli = path.resolve('scripts/motion_adapter_cli.mjs');
+  const exec = promisify(execFile);
+  try {
+    const runPreview = async (layers, name) => {
+      const input = path.join(root, `${name}.json`); const out = path.join(root, `${name}.html`);
+      await writeFile(input, JSON.stringify({ source: { scene_graph: composition(layers) }, assets: [], asset_roots: [] }));
+      const { stdout } = await exec(process.execPath, [cli, 'preview', coreRoot, input, out]);
+      return { report: JSON.parse(stdout.trim().split('\n').at(-1)), out };
+    };
+    const ok = await runPreview([layer('component', { id: 'c1', component_type: 'data-callout', component_data: { value: '1', label: 'a', detail: 'b' } })], 'ok');
+    assert.equal(ok.report.status, 'PASS');
+    assert.deepEqual(ok.report.components, ['data-callout']);
+    assert.match(await readFile(ok.out, 'utf8'), /__MOTION_DRIVEN__/);
+
+    const unknown = await runPreview([layer('component', { id: 'c2', component_type: 'invented-widget', component_data: {} })], 'unknown');
+    assert.equal(unknown.report.status, 'FAIL');
+    assert.equal(unknown.report.code, 'UNSUPPORTED_COMPONENT');
+    assert.match(unknown.report.message, /invented-widget/);
+    assert.equal(unknown.report.layerId, 'c2');
+
+    const invalid = await runPreview([layer('component', { id: 'c3', component_type: 'animated-counter', component_data: { value: 'not-a-number' } })], 'invalid');
+    assert.equal(invalid.report.status, 'FAIL');
+    assert.equal(invalid.report.code, 'INVALID_COMPONENT_CONFIG');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });
 
 test('sanitizes inline SVG through MOTION Core and rejects active or remote content', async () => {

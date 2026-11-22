@@ -281,10 +281,20 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
 
   if (usesCoreComponent(layer, core, manifest)) {
     const config = componentConfigFor(layer, composition, core);
+    // image-reveal loads its picture through an <image href>. The page CSP only allows data: URLs
+    // and the Core caps `src` at 2048 characters, so the approved asset is injected after the Core
+    // validated a short placeholder. Paths and external URLs are never loaded.
+    let assetToken = null;
+    if (config.component === 'image-reveal') {
+      if (!dataUrl) fail('ASSET_NOT_MAPPED', `O componente image-reveal do layer ${layer.id} precisa de um asset aprovado (asset_id); caminhos e URLs externas não são carregados.`, { layerId: layer.id });
+      assetToken = `asset:${String(layer.asset_id ?? layer.id).replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 64)}`;
+      config.src = assetToken;
+    }
     let componentHtml;
     try {
       const validated = core.validateComponentConfig(config);
       componentHtml = core.generateComponentHtml(validated);
+      if (assetToken) componentHtml = componentHtml.split(assetToken).join(dataUrl);
     } catch (error) {
       fail('INVALID_COMPONENT_CONFIG', `O MOTION Core rejeitou a configuração do layer ${layer.id}: ${error.message}`, { layerId: layer.id });
     }
@@ -367,6 +377,27 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
 }
 
 /** Convert editable ToolsOnDesk Scene Graph JSON into a self-contained MOTION CLI HTML input. */
+// The export HTML imports two MOTION Core modules by bare specifier; the MOTION CLI serves them
+// through an import map. A preview inside the app webview has no such server, so `preview: true`
+// embeds the very same module sources (frame.js, svg-motion.js) instead. Behaviour is identical:
+// only how the modules are resolved changes (verified by tests/motion_preview_parity.test.mjs).
+async function inlineCoreModule(coreRoot, relativePath, namespace, names) {
+  const file = path.resolve(coreRoot, 'node_modules/@technomanceer/motion-core', relativePath);
+  let source;
+  try { source = await readFile(file, 'utf8'); }
+  catch (error) { fail('MOTION_CORE_REQUIRED', `Não foi possível ler ${relativePath} do MOTION Core: ${error.message}`); }
+  const body = source
+    .replace(/^export default [^\n]*;\s*$/gm, '')
+    .replace(/^export (?=(?:async function|function|const|let|class)\b)/gm, '');
+  if (/^\s*(?:export|import)\b/m.test(body) || /\bimport\s*\(/.test(body)) {
+    fail('MOTION_CORE_PREVIEW_UNSUPPORTED', `O módulo ${relativePath} do MOTION Core usa uma forma de import/export que o preview não consegue embutir.`);
+  }
+  // The vendored sources mention `</script>` in comments; inside an inline <script> that would end
+  // the block early. Escaping keeps comments and strings equivalent.
+  const safeBody = body.replace(/<\/(script)/gi, '<\\/$1').replace(/<!--/g, '<\\!--');
+  return `const ${namespace}=(()=>{${safeBody}\nreturn {${names.join(',')}};})();`;
+}
+
 export async function compositionToMotionHtml(input, options = {}) {
   const composition = normalizeComposition(input);
   const core = await loadCore(options.coreRoot);
@@ -388,7 +419,7 @@ export async function compositionToMotionHtml(input, options = {}) {
     for (const layer of scene.layers) {
       const index = layerCounter++;
       manifest.layerIds.push(layer.id);
-      const assetType = ['image', 'screenshot'].includes(layer.layer_type) || (layer.layer_type === 'svg' && layer.asset_id);
+      const assetType = ['image', 'screenshot'].includes(layer.layer_type) || (layer.layer_type === 'svg' && layer.asset_id) || layer.component_type === 'image-reveal';
       const dataUrl = assetType ? await resolveApprovedAsset(layer, options, core, manifest) : null;
       const effectiveLayer = { ...layer, start_time: scene.start_time + layer.start_time };
       const layerHtml = await buildLayerMarkup(effectiveLayer, index, dataUrl, core, composition, manifest, componentFrames, defs);
@@ -398,7 +429,20 @@ export async function compositionToMotionHtml(input, options = {}) {
     sceneMarkup.push(`<g data-motion-scene="${escAttr(scene.id)}" data-scene-start="${scene.start_time}" data-scene-end="${scene.start_time + scene.duration_sec}" style="visibility:hidden">${sceneLayerMarkup.join('')}</g>`);
   }
   const normalizer = motionFrameContractSource();
-  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' http://127.0.0.1:*; frame-src data:; connect-src 'none'"><title>${escText(composition.title)}</title><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:${escAttr(composition.backgroundColor)}}svg{display:block;width:100vw;height:100vh;font-family:Geist,Arial,sans-serif}iframe{display:block;background:transparent}</style></head><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${composition.width} ${composition.height}" role="img" aria-label="${escAttr(composition.title)}" data-motion-composition="${escAttr(composition.id)}"><defs>${defs.join('')}</defs><rect width="${composition.width}" height="${composition.height}" fill="${escAttr(composition.backgroundColor)}"/>${sceneMarkup.join('')}</svg><script>${normalizer}</script><script type="module">import { createMotionDriver } from '@technomanceer/motion-core/frame';import { createSvgMotion } from '@technomanceer/motion-core/svg-motion';const composition={fps:${composition.fps},totalFrames:${Math.ceil(composition.duration * composition.fps)},duration:${composition.duration}};const timeline=${JSON.stringify(manifest.timeline)};const svgMotion=createSvgMotion(document.querySelector('svg'),timeline);const frameMetadata=${JSON.stringify(frameMetadata)};const componentFrames=${JSON.stringify(componentFrames)};window.__MOTION_READY__=Promise.all([document.fonts.ready,...Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(frame=>frame.contentDocument?.readyState==='complete'?Promise.resolve():new Promise(resolve=>{frame.addEventListener('load',resolve,{once:true});setTimeout(resolve,5000)}))]);window.__onFrame__=async(...args)=>{const state=window.__normalizeMotionFrameArgs(...args);const driver=createMotionDriver({frame:state.frame,time:state.time,fps:state.fps,totalFrames:state.totalFrames,seed:state.seed});svgMotion.seek(state);for(const scene of document.querySelectorAll('[data-motion-scene]')){const t=driver.t;const active=t>=Number(scene.dataset.sceneStart)&&t<=Number(scene.dataset.sceneEnd);scene.style.visibility=active?'visible':'hidden'}for(const meta of frameMetadata){const group=document.querySelector('[data-motion-layer="'+meta.index+'"]');if(!group)continue;const t=driver.t;const active=t>=meta.sceneStart&&t<=meta.sceneEnd&&t>=meta.layerStart&&t<=meta.layerEnd;group.style.visibility=active?'visible':'hidden'}await Promise.all(Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(async(frame)=>{const child=frame.contentWindow;if(typeof child?.__onFrame__!=='function')throw new Error('MOTION Core component frame callback indisponível.');await child.__onFrame__(state)}));window.__MOTION_STATE__={...state,time:driver.t,components:componentFrames.length}};window.__onFrame__({frame:0,time:0,progress:0,fps:composition.fps,totalFrames:composition.totalFrames,seed:0});</script></body></html>`;
+  let moduleImports = "import { createMotionDriver } from '@technomanceer/motion-core/frame';import { createSvgMotion } from '@technomanceer/motion-core/svg-motion';";
+  // Export keeps the original eager call (the CLI waits for readiness itself). In the app preview
+  // the component iframes may still be loading, so the first frame waits for __MOTION_READY__.
+  const firstFrame = 'window.__onFrame__({frame:0,time:0,progress:0,fps:composition.fps,totalFrames:composition.totalFrames,seed:0});';
+  let initialFrame = firstFrame;
+  let driveInit = '';
+  if (options.preview) {
+    initialFrame = `window.__MOTION_READY__.then(()=>{${firstFrame}});`;
+    driveInit = `<script>window.__MOTION_DRIVEN__=true;window.__MOTION__={fps:${composition.fps},totalFrames:${Math.ceil(composition.duration * composition.fps)},seed:1,frame:0,time:0,progress:0};</script>`;
+    const frame = await inlineCoreModule(options.coreRoot, 'design-system/frame.js', '__motionFrameModule', ['createMotionDriver']);
+    const svg = await inlineCoreModule(options.coreRoot, 'design-system/svg-motion.js', '__motionSvgModule', ['createSvgMotion']);
+    moduleImports = `${frame}${svg}const {createMotionDriver}=__motionFrameModule;const {createSvgMotion}=__motionSvgModule;`;
+  }
+  const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' http://127.0.0.1:*; frame-src data:; connect-src 'none'"><title>${escText(composition.title)}</title>${driveInit}<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:${escAttr(composition.backgroundColor)}}svg{display:block;width:100vw;height:100vh;font-family:Geist,Arial,sans-serif}iframe{display:block;background:transparent}</style></head><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${composition.width} ${composition.height}" role="img" aria-label="${escAttr(composition.title)}" data-motion-composition="${escAttr(composition.id)}"><defs>${defs.join('')}</defs><rect width="${composition.width}" height="${composition.height}" fill="${escAttr(composition.backgroundColor)}"/>${sceneMarkup.join('')}</svg><script>${normalizer}</script><script type="module">${moduleImports}const composition={fps:${composition.fps},totalFrames:${Math.ceil(composition.duration * composition.fps)},duration:${composition.duration}};const timeline=${JSON.stringify(manifest.timeline)};const svgMotion=createSvgMotion(document.querySelector('svg'),timeline);const frameMetadata=${JSON.stringify(frameMetadata)};const componentFrames=${JSON.stringify(componentFrames)};window.__MOTION_READY__=Promise.all([document.fonts.ready,...Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(frame=>new Promise(resolve=>{const started=Date.now();const check=()=>{if(typeof frame.contentWindow?.__onFrame__==='function'||Date.now()-started>5000)resolve();else setTimeout(check,10)};check()}))]);window.__onFrame__=async(...args)=>{const state=window.__normalizeMotionFrameArgs(...args);const driver=createMotionDriver({frame:state.frame,time:state.time,fps:state.fps,totalFrames:state.totalFrames,seed:state.seed});svgMotion.seek(state);for(const scene of document.querySelectorAll('[data-motion-scene]')){const t=driver.t;const active=t>=Number(scene.dataset.sceneStart)&&t<=Number(scene.dataset.sceneEnd);scene.style.visibility=active?'visible':'hidden'}for(const meta of frameMetadata){const group=document.querySelector('[data-motion-layer="'+meta.index+'"]');if(!group)continue;const t=driver.t;const active=t>=meta.sceneStart&&t<=meta.sceneEnd&&t>=meta.layerStart&&t<=meta.layerEnd;group.style.visibility=active?'visible':'hidden'}await Promise.all(Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(async(frame)=>{const child=frame.contentWindow;if(typeof child?.__onFrame__!=='function')throw new Error('MOTION Core component frame callback indisponível.');await child.__onFrame__(state)}));window.__MOTION_STATE__={...state,time:driver.t,components:componentFrames.length}};${initialFrame}</script></body></html>`;
   manifest.sha256 = createHash('sha256').update(html).digest('hex');
   return { html, manifest };
 }
