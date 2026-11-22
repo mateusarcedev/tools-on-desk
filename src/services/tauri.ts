@@ -47,6 +47,8 @@ import {
   CreativeTemplate,
   AgentInfo,
   AgentRunEvent,
+  MotionAssetAudit,
+  MotionSkillStatus,
   EnhancePromptResult,
   GenerationMetadata,
   ImageModelCapabilities,
@@ -1738,6 +1740,16 @@ export const TauriService = {
     }
     const planJson = await invoke<string>('generate_motion_plan', { briefing });
     return JSON.parse(planJson);
+  },
+
+  async auditMotionPlanAssets(planJson: string): Promise<MotionAssetAudit> {
+    if (!isTauri()) return { pendencies: [], approved: [] };
+    return await invoke<MotionAssetAudit>('audit_motion_plan_assets', { planJson });
+  },
+
+  async getMotionSkillStatus(): Promise<MotionSkillStatus> {
+    if (!isTauri()) return { available: false, name: 'motion-director', version: null, sha256: null, package: null };
+    return await invoke<MotionSkillStatus>('motion_studio_skill_status');
   },
 
   async convertPlanToComposition(planJson: string): Promise<string> {

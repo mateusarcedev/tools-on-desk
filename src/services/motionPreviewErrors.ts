@@ -22,7 +22,8 @@ export interface MotionIssue {
   code?: string;
 }
 
-const CODE_PREFIX = /^\s*\[([A-Z0-9_]+)\]\s*/;
+// `[CODE] message`, possibly after a prefix such as "MOTION falhou na etapa source (...):".
+const CODE_PREFIX = /\[([A-Z][A-Z0-9_]{3,})\]\s*/;
 
 /**
  * Turns a raw backend/engine error (`[CODE] message`) into something a person can act on.
@@ -32,7 +33,7 @@ export function classifyMotionError(raw: unknown, phase: 'preview' | 'export' = 
   const text = raw instanceof Error ? raw.message : String(raw ?? '');
   const match = CODE_PREFIX.exec(text);
   const code = match?.[1];
-  const message = match ? text.replace(CODE_PREFIX, '') : text;
+  const message = match ? text.slice(match.index! + match[0].length) : text;
   const base = { message, code } as const;
 
   switch (code) {

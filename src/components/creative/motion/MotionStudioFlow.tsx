@@ -13,9 +13,14 @@ import { isTauri, TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
 import { MotionPlayer } from './MotionPlayer';
+import { FidelityNotes, PlanReviewPanel } from './PlanReviewPanel';
+import { AgentPicker, AgentChoice } from '../AgentPicker';
+import { newRunId } from '../../../services/agents';
+import { rescaleCompositionDuration } from '../../../services/motionComposition';
 import { classifyMotionError } from '../../../services/motionPreviewErrors';
-import { BriefingAssistant } from '../../creative/generative/BriefingAssistant';
+import { BriefingAssistant, BriefingAssistantResult } from '../../creative/generative/BriefingAssistant';
 import { StoryboardApprover, StoryboardScene } from '../../creative/generative/StoryboardApprover';
+import { Select } from '../../common/Select';
 
 export interface MotionStudioFlowProps {
   skills: CreativeSkill[];
@@ -98,6 +103,9 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
   });
 
   const [briefingOpen, setBriefingOpen] = useState(false);
+  const [agentChoice, setAgentChoice] = useState<AgentChoice>({ agentId: '', model: '' });
+  const [agentRunId, setAgentRunId] = useState<string | null>(null);
+  const [planBlocked, setPlanBlocked] = useState(false);
 
   useEffect(() => {
     let unlistenProgress: (() => void) | undefined;
@@ -141,24 +149,30 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
   }, [state.projectId, state.renderTaskId]);
 
   // Step 1: Briefing
-  const handleBriefingComplete = useCallback((briefingData: { prompt: string; style: string; aspectRatio: string; recommendedSkills: string[] }) => {
+  // The user's own briefing (prompt, type, style, ratio, duration) is the source of truth; the
+  // assistant only appends the fields the user filled. Nothing is invented here (no audience,
+  // brand or platform the user did not give).
+  const handleBriefingComplete = useCallback((briefingData: BriefingAssistantResult) => {
     const enabledSkillIds = skills.filter(s => s.enabled).map(s => s.id);
+    const runId = newRunId();
+    setAgentRunId(agentChoice.agentId ? runId : null);
+    const typed = state.briefing ?? initialBriefing;
     const briefing: MotionBriefing = {
       prompt: briefingData.prompt,
-      project_type: initialBriefing.project_type,
-      style: briefingData.style,
-      duration_sec: 20,
-      fps: 30,
-      aspect_ratio: briefingData.aspectRatio,
-      platform: 'web',
-      audience: 'Público geral',
-      brand_identity: 'ToolsOnDesk - Verde Menta #15F5BA, Grafite #0B0F10',
+      project_type: typed.project_type || initialBriefing.project_type,
+      style: briefingData.style ?? typed.style,
+      duration_sec: typed.duration_sec ?? 20,
+      fps: typed.fps ?? 30,
+      aspect_ratio: briefingData.aspectRatio || typed.aspect_ratio,
       references: state.referenceFiles,
+      ...(agentChoice.agentId
+        ? { agent_id: agentChoice.agentId, agent_model: agentChoice.model || undefined, agent_run_id: runId }
+        : {}),
     };
     setState(prev => ({ ...prev, briefing, currentStep: 'plan' }));
     setBriefingOpen(false);
     generatePlan(briefing, enabledSkillIds);
-  }, [state.referenceFiles, skills]);
+  }, [state.referenceFiles, state.briefing, skills, agentChoice]);
 
   // Generate plan from briefing
   const generatePlan = async (briefing: MotionBriefing, _skillIds: string[]) => {
@@ -263,7 +277,11 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
   const updateComposition = useCallback((updates: Partial<MotionComposition>) => {
     setState(prev => ({ 
       ...prev,
-      composition: prev.composition ? { ...prev.composition, ...updates } : null,
+      composition: prev.composition
+        ? (updates.duration_sec !== undefined && Object.keys(updates).length === 1
+          ? rescaleCompositionDuration(prev.composition, updates.duration_sec)
+          : { ...prev.composition, ...updates })
+        : null,
       renderedVideoPath: null,
       renderStatus: 'idle',
     }));
@@ -534,72 +552,45 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
               <label style={{ display: 'block', fontSize: 12, fontWeight: 500, marginBottom: 6, color: 'var(--muted)' }}>
                 Tipo de Projeto
               </label>
-              <select
+              <Select fullWidth
                 value={state.briefing?.project_type || 'advertising'}
                 onChange={(e) => setState(prev => ({ 
                   ...prev, 
                   briefing: prev.briefing ? { ...prev.briefing, project_type: e.target.value } : null 
                 }))}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  backgroundColor: 'var(--bg)',
-                  border: '1px solid var(--line)',
-                  color: 'var(--fg)',
-                  fontSize: 13,
-                }}
               >
                 {projectTypes.map(pt => <option key={pt.id} value={pt.id}>{pt.label}</option>)}
-              </select>
+              </Select>
             </div>
 
             <div>
               <label style={{ display: 'block', fontSize: 12, fontWeight: 500, marginBottom: 6, color: 'var(--muted)' }}>
                 Estilo Visual
               </label>
-              <select
+              <Select fullWidth
                 value={state.briefing?.style || 'Publicitário'}
                 onChange={(e) => setState(prev => ({ 
                   ...prev, 
                   briefing: prev.briefing ? { ...prev.briefing, style: e.target.value } : null 
                 }))}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  backgroundColor: 'var(--bg)',
-                  border: '1px solid var(--line)',
-                  color: 'var(--fg)',
-                  fontSize: 13,
-                }}
               >
                 {styles.map(s => <option key={s} value={s}>{s}</option>)}
-              </select>
+              </Select>
             </div>
 
             <div>
               <label style={{ display: 'block', fontSize: 12, fontWeight: 500, marginBottom: 6, color: 'var(--muted)' }}>
                 Proporção
               </label>
-              <select
+              <Select fullWidth
                 value={state.briefing?.aspect_ratio || '16:9'}
                 onChange={(e) => setState(prev => ({ 
                   ...prev, 
                   briefing: prev.briefing ? { ...prev.briefing, aspect_ratio: e.target.value } : null 
                 }))}
-                style={{
-                  width: '100%',
-                  padding: '10px 12px',
-                  borderRadius: 8,
-                  backgroundColor: 'var(--bg)',
-                  border: '1px solid var(--line)',
-                  color: 'var(--fg)',
-                  fontSize: 13,
-                }}
               >
                 {aspectRatios.map(ar => <option key={ar.id} value={ar.id}>{ar.label}</option>)}
-              </select>
+              </Select>
             </div>
 
             <div>
@@ -673,7 +664,9 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
             )}
           </div>
 
-          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 8 }}>
+          <AgentPicker value={agentChoice} onChange={setAgentChoice} disabled={state.isGenerating} />
+
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
             <Button 
               variant="primary" 
               size="md"
@@ -691,6 +684,8 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
       {briefingOpen && (
         <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.7)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 999, padding: 20 }}>
           <BriefingAssistant
+            basePrompt={state.briefing?.prompt}
+            defaultFormat={(['9:16', '16:9', '1:1'] as const).find((f) => f === state.briefing?.aspect_ratio)}
             onCancel={() => setBriefingOpen(false)}
             onComplete={handleBriefingComplete}
           />
@@ -700,7 +695,26 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
   );
 
   const renderPlanStep = () => {
-    if (!state.editedPlan) return <div>Carregando plano...</div>;
+    if (!state.editedPlan) {
+      return (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, alignItems: 'center', padding: 32 }}>
+          <div>{state.isGenerating ? 'Gerando plano...' : 'Carregando plano...'}</div>
+          {state.isGenerating && agentRunId && (
+            <Button variant="secondary" size="md" onClick={() => TauriService.cancelAgentRun(agentRunId)}>
+              Cancelar agente
+            </Button>
+          )}
+          {!state.isGenerating && state.error && (
+            <>
+              <div role="alert" style={{ color: '#EF4444', fontSize: 13, maxWidth: 640, textAlign: 'center' }}>{state.error}</div>
+              <Button variant="secondary" size="md" onClick={() => setState(prev => ({ ...prev, currentStep: 'briefing', error: null }))}>
+                Voltar ao briefing
+              </Button>
+            </>
+          )}
+        </div>
+      );
+    }
     
     const plan = state.editedPlan;
     const totalDuration = plan.scenes.reduce((acc, s) => acc + s.duration_sec, 0);
@@ -809,6 +823,13 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           </div>
         </div>
 
+        <PlanReviewPanel
+          plan={plan}
+          model={state.briefing?.agent_model}
+          onPlanChange={(next) => setState(prev => ({ ...prev, editedPlan: next }))}
+          onBlockingChange={setPlanBlocked}
+        />
+
         {/* Scenes List - Editable */}
         <div style={{ backgroundColor: 'var(--surface)', borderRadius: 12, border: '1px solid var(--line)', overflow: 'hidden' }}>
           <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--line)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -896,7 +917,7 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           <Button variant="secondary" onClick={() => setState(prev => ({ ...prev, currentStep: 'briefing' }))}>
             ← Voltar ao Briefing
           </Button>
-          <Button variant="primary" size="md" onClick={handlePlanApprove} disabled={state.isGenerating}>
+          <Button variant="primary" size="md" onClick={handlePlanApprove} disabled={state.isGenerating || planBlocked} title={planBlocked ? 'Resolva as pendências de assets e as afirmações não confirmadas acima.' : undefined}>
             <Icon name="check" size={16} /> Aprovar Plano e Ir para Storyboard
           </Button>
         </div>
@@ -1006,6 +1027,7 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
             onExportMp4={handleRenderMp4}
             onExportRemotion={handleExportRemotion}
           />
+          <FidelityNotes notes={comp.fidelity} />
 
           {/* Scenes & Layers Inspector */}
           <div style={{ 
@@ -1200,6 +1222,7 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           onExportRemotion={handleExportRemotion}
           renderedVideoPath={state.renderedVideoPath}
         />
+        <FidelityNotes notes={state.composition.fidelity} />
 
         {(state.renderStatus === 'queued' || state.renderStatus === 'rendering' || state.renderStatus === 'failed' || state.renderStatus === 'completed') && (
           <div role="status" style={{ border: '1px solid var(--line)', borderRadius: 8, padding: 12, background: 'var(--surface)' }}>

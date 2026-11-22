@@ -143,6 +143,48 @@ export interface MotionComposition {
   background_color: string;
   scenes: MotionScene[];
   audio_track?: MotionAudioTrack;
+  /** How each plan instruction was handled (realized / approximated / unsupported). */
+  fidelity?: FidelityNote[];
+}
+
+export interface FidelityNote {
+  scope: 'scene' | 'layer' | 'audio' | 'project' | string;
+  id: string;
+  instruction: string;
+  status: 'realized' | 'approximated' | 'unsupported' | string;
+  detail: string;
+}
+
+export interface MotionTrack {
+  property: 'x' | 'y' | 'scale' | 'rotation' | 'opacity';
+  keyframes: { time: number; value: number }[];
+  easing: string;
+}
+
+export interface MotionExit {
+  effect: 'fade_out' | 'slide_up_out' | 'slide_down_out' | 'slide_left_out' | 'slide_right_out' | 'zoom_out';
+  duration_sec: number;
+  easing: string;
+}
+
+export interface MotionTextAnimation {
+  mode: 'words' | 'chars' | 'lines';
+  effect: 'rise' | 'fade' | 'pop' | 'type';
+  stagger_sec: number;
+  duration_sec: number;
+  easing: string;
+}
+
+export interface MotionSceneTransition {
+  kind: string;
+  duration_sec: number;
+  easing: string;
+}
+
+export interface MotionCamera {
+  kind: 'push_in' | 'pull_out' | 'pan_left' | 'pan_right' | 'tilt_up' | 'tilt_down' | 'drift' | 'ken_burns';
+  intensity: number;
+  easing: string;
 }
 
 export interface MotionStoryboardScene {
@@ -201,6 +243,9 @@ export interface MotionScene {
   start_time: number;
   duration_sec: number;
   layers: MotionLayer[];
+  transition_in?: MotionSceneTransition;
+  transition_out?: MotionSceneTransition;
+  camera?: MotionCamera;
 }
 
 export interface GradientStop {
@@ -243,6 +288,9 @@ export interface MotionLayer {
   text_align?: string;
   asset_id?: string;
   animation?: MotionAnimation;
+  tracks?: MotionTrack[];
+  exit?: MotionExit;
+  text_animation?: MotionTextAnimation;
   z_index: number;
   background_color?: string;
   border_radius?: number;
@@ -487,6 +535,43 @@ export interface MotionDirectorPlan {
   scenes: ScenePlan[];
   audio?: AudioPlan;
   metadata: PlanMetadata;
+  brief_fidelity?: BriefFidelity;
+}
+
+export interface UnverifiedClaim {
+  scene_id: string;
+  layer_id: string;
+  text: string;
+  reason: string;
+}
+
+export interface BriefFidelity {
+  facts_used: string[];
+  suggestions: string[];
+  open_questions: string[];
+  asset_requests: string[];
+  unverified_claims: UnverifiedClaim[];
+}
+
+export interface ApprovedAsset {
+  id: string;
+  name: string;
+  kind: 'image' | 'audio' | 'video' | string;
+  file_path: string;
+}
+
+export interface AssetPendency {
+  scene_id: string | null;
+  layer_id: string | null;
+  layer_name: string;
+  required_kind: 'image' | 'audio' | 'video' | string;
+  requested_asset_id: string | null;
+  reason: string;
+}
+
+export interface MotionAssetAudit {
+  pendencies: AssetPendency[];
+  approved: ApprovedAsset[];
 }
 
 export interface MotionProjectPlan {
@@ -574,6 +659,8 @@ export interface StylePlan {
 export interface AnimationPlan {
   tracks: AnimationTrack[];
   preset?: string;
+  exit?: { effect: string; duration_sec?: number; easing?: string } | null;
+  text_animation?: { mode: string; effect: string; stagger_sec?: number; duration_sec?: number; easing?: string } | null;
 }
 
 export interface AnimationTrack {
@@ -657,3 +744,12 @@ export type CreativeStudioTab =
   | 'projects'
   | 'assets'
   | 'settings';
+
+/** Official MOTION Studio Skill used by the planner (verified against the runtime package). */
+export interface MotionSkillStatus {
+  available: boolean;
+  name: string;
+  version: string | null;
+  sha256: string | null;
+  package: string | null;
+}

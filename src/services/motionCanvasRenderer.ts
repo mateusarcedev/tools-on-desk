@@ -912,8 +912,9 @@ export interface CanvasDiagnostic {
   layerId: string;
   layerName: string;
   componentType: string;
-  /** `core`: real MOTION Core component the canvas cannot reproduce; `unknown`: id not in any catalog. */
-  kind: 'core' | 'unknown';
+  /** `core`: real MOTION Core component the canvas cannot reproduce; `unknown`: id not in any catalog;
+   *  `missing_asset`: the layer needs an approved image that is not available (drawn as a placeholder). */
+  kind: 'core' | 'unknown' | 'missing_asset';
   message: string;
 }
 
@@ -1194,7 +1195,27 @@ export function renderMotionCanvasFrame(
         if (img) {
           ctx.drawImage(img, lx, ly, lw, lh);
         } else {
-          throw new Error(`Motion image asset did not load for layer "${layer.name || layer.id}"`);
+          // Never pretend the picture is there and never take the whole player down: draw an
+          // explicit placeholder and report the pending asset (export refuses it with ASSET_NOT_MAPPED).
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.12)';
+          ctx.fillRect(lx, ly, lw, lh);
+          ctx.strokeStyle = '#EF4444';
+          ctx.setLineDash([8, 6]);
+          ctx.lineWidth = 2;
+          ctx.strokeRect(lx, ly, lw, lh);
+          ctx.setLineDash([]);
+          ctx.fillStyle = '#EF4444';
+          ctx.font = `600 ${Math.max(12, Math.round(Math.min(lw, lh) * 0.08))}px 'Geist', sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('Asset pendente', lx + lw / 2, ly + lh / 2);
+          diagnostics.push({
+            layerId: layer.id,
+            layerName: layer.name || layer.id,
+            componentType: layer.layer_type,
+            kind: 'missing_asset',
+            message: 'imagem aprovada ausente; escolha ou importe o arquivo antes de exportar.',
+          });
         }
       } else if (!supportedLayerTypes.has(lType)) {
         throw new Error(`Unsupported motion layer type "${layer.layer_type}" on layer "${layer.name || layer.id}"`);

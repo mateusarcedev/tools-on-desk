@@ -439,7 +439,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
           )}
           {canvasDiagnostics.map((d) => (
             <div key={`${d.layerId}-${d.kind}`} data-testid="motion-canvas-diagnostic" data-kind={d.kind}>
-              <strong>{d.kind === 'core' ? 'Prévia aproximada' : 'Componente desconhecido'}:</strong> camada “{d.layerName}” — {d.message}
+              <strong>{d.kind === 'core' ? 'Prévia aproximada' : d.kind === 'missing_asset' ? 'Asset pendente' : 'Componente desconhecido'}:</strong> camada “{d.layerName}” — {d.message}
             </div>
           ))}
         </div>

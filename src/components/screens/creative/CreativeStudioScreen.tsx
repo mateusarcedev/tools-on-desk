@@ -11,6 +11,7 @@ import {
   NvidiaModelInfo,
   ImageModelCapabilities,
   ProcessedReference,
+  MotionSkillStatus,
 } from '../../../types/creative';
 import { TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
@@ -62,6 +63,11 @@ export const CreativeStudioScreen: React.FC = () => {
   const [steps, setSteps] = useState<number>(4);
   const [cfgScale, setCfgScale] = useState<number>(1.0);
   const [capabilityErrors, setCapabilityErrors] = useState<string[]>([]);
+  const [motionSkill, setMotionSkill] = useState<MotionSkillStatus | null>(null);
+
+  useEffect(() => {
+    TauriService.getMotionSkillStatus().then(setMotionSkill).catch(() => setMotionSkill(null));
+  }, []);
   const [editingAsset, setEditingAsset] = useState<CreativeAsset | null>(null);
   const [comparingProposals, setComparingProposals] = useState<ProposalItem[] | null>(null);
   const [galleryFilter, setGalleryFilter] = useState<'all' | 'ai' | 'edited' | 'imported'>('all');
@@ -305,9 +311,11 @@ export const CreativeStudioScreen: React.FC = () => {
               Creative Studio
             </h2>
             <div style={{ fontSize: 11, color: 'var(--muted)', display: 'flex', gap: 8 }}>
-              <span>NVIDIA NIM AI</span>
+              <span>Imagem/vídeo: NVIDIA NIM (API)</span>
               <span>·</span>
-              <span>ToolsOnDesk Motion Engine (60 FPS)</span>
+              <span>Planejamento: agente local ou NVIDIA</span>
+              <span>·</span>
+              <span>MOTION Core 1.1.1</span>
               <span>·</span>
               <span>Biblioteca de Skills</span>
             </div>
@@ -321,7 +329,7 @@ export const CreativeStudioScreen: React.FC = () => {
             { id: 'image-studio', label: 'AI Image Studio', icon: 'images' },
             { id: 'motion-studio', label: 'Motion Design', icon: 'film' },
             { id: 'video-studio', label: 'AI Video Studio', icon: 'video' },
-            { id: 'skills', label: 'Skills (16)', icon: 'palette' },
+            { id: 'skills', label: `Skills (${skills.length || 16})`, icon: 'palette' },
             { id: 'projects', label: 'Meus Projetos', icon: 'folder' },
             { id: 'assets', label: 'Assets', icon: 'wand' },
             { id: 'settings', label: 'Configurações IA', icon: 'settings' },
@@ -1126,7 +1134,13 @@ export const CreativeStudioScreen: React.FC = () => {
               <div>
                 <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Biblioteca de Skills Integrada</h3>
                 <p style={{ margin: '4px 0 0 0', fontSize: 12, color: 'var(--muted)' }}>
-                  16 skills criativas ativas compatíveis com OpenCode SKILL.md.
+                  {skills.length} skills internas do Tools on Desk (resumos em pt-BR enviados ao planejador). Elas não são as
+                  Skills do projeto MOTION Studio.
+                </p>
+                <p data-testid="motion-skill-status" style={{ margin: '4px 0 0 0', fontSize: 12, color: motionSkill?.available ? 'var(--mint)' : '#F59E0B' }}>
+                  {motionSkill?.available
+                    ? `Skill oficial do MOTION Studio usada no planejamento: ${motionSkill.name} ${motionSkill.version} (${motionSkill.package}, SHA-256 verificado ${motionSkill.sha256?.slice(0, 12)}…).`
+                    : 'Skill oficial motion-director do MOTION Studio indisponível (runtime não preparado ou hash inválido): o planejador usa só as skills internas.'}
                 </p>
               </div>
 
@@ -1486,7 +1500,7 @@ export const CreativeStudioScreen: React.FC = () => {
             onCancel={() => setBriefingOpen(false)}
             onComplete={(briefing) => {
               setImagePrompt(briefing.prompt);
-              setSelectedStyle(briefing.style);
+              if (briefing.style) setSelectedStyle(briefing.style);
               setSelectedRatio(briefing.aspectRatio);
               setBriefingOpen(false);
               setActiveTab('image-studio');

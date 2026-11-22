@@ -9,6 +9,7 @@ import {
   classifyComponentType,
 } from '../services/motionComponents';
 import { DesktopRequiredError, classifyMotionError } from '../services/motionPreviewErrors';
+import { rescaleCompositionDuration } from '../services/motionComposition';
 import { TauriService } from '../services/tauri';
 import { MotionComposition, MotionLayer, MotionPreview } from '../types/creative';
 
@@ -179,5 +180,60 @@ describe('no silent success mocks in the shipped app', () => {
 
   it('keeps the explicit stand-ins available to unit tests', async () => {
     await expect(TauriService.startPosterTask({})).resolves.toBe('mock-task-id');
+  });
+});
+
+describe('changing the total duration keeps the Scene Graph valid', () => {
+  it('rescales scenes and layers proportionally so nothing outlasts the composition', () => {
+    const comp = {
+      ...composition([layer({ start_time: 1, duration_sec: 2 })], 20),
+      scenes: [
+        { id: 's1', title: 'A', start_time: 0, duration_sec: 3, layers: [layer({ id: 'a', start_time: 1, duration_sec: 2 })] },
+        { id: 's2', title: 'B', start_time: 3, duration_sec: 17, layers: [layer({ id: 'b', start_time: 0, duration_sec: 17 })] },
+      ],
+    } as MotionComposition;
+    const out = rescaleCompositionDuration(comp, 2);
+    expect(out.duration_sec).toBe(2);
+    expect(out.scenes[0]).toMatchObject({ start_time: 0, duration_sec: 0.3 });
+    expect(out.scenes[1]).toMatchObject({ start_time: 0.3, duration_sec: 1.7 });
+    expect(out.scenes[1].layers[0].duration_sec).toBe(1.7);
+    for (const scene of out.scenes) {
+      expect(scene.start_time + scene.duration_sec).toBeLessThanOrEqual(out.duration_sec + 1e-9);
+    }
+    // The input is not mutated and invalid input is left alone.
+    expect(comp.scenes[0].duration_sec).toBe(3);
+    expect(rescaleCompositionDuration(comp, NaN).scenes).toBe(comp.scenes);
+
+    const animated = {
+      ...comp,
+      scenes: [{ ...comp.scenes[0], layers: [layer({ duration_sec: 3, animation: { effect: 'fade_in', easing: 'linear', duration_sec: 0.6, delay_sec: 0.3 } as never })] }],
+    } as MotionComposition;
+    const scaled = rescaleCompositionDuration(animated, 2).scenes[0].layers[0];
+    expect(scaled.animation).toMatchObject({ duration_sec: 0.06, delay_sec: 0.03 });
+    expect(scaled.animation!.duration_sec + scaled.animation!.delay_sec).toBeLessThanOrEqual(scaled.duration_sec);
+
+    // Rounding can never push a layer past its scene or a scene past the composition (many awkward ratios).
+    for (const total of [2, 1.7, 0.9, 7.3, 13.37]) {
+      const out = rescaleCompositionDuration(
+        { ...comp, scenes: [3, 5.5, 4.4, 7.1].reduce((acc, dur) => {
+          const start = acc.at(-1) ? acc.at(-1)!.start_time + acc.at(-1)!.duration_sec : 0;
+          return [...acc, { id: `s${acc.length}`, title: 'x', start_time: start, duration_sec: dur, layers: [layer({ id: 'l', start_time: 0.3, duration_sec: dur - 0.3, animation: { effect: 'fade_in', easing: 'linear', duration_sec: 0.6, delay_sec: 0.1 } as never })] }];
+        }, [] as MotionComposition['scenes']) } as MotionComposition,
+        total,
+      );
+      for (const scene of out.scenes) {
+        expect(scene.start_time + scene.duration_sec).toBeLessThanOrEqual(total + 1e-9);
+        for (const l of scene.layers) {
+          expect(l.start_time + l.duration_sec).toBeLessThanOrEqual(scene.duration_sec + 1e-9);
+          expect(l.animation!.delay_sec + l.animation!.duration_sec).toBeLessThanOrEqual(l.duration_sec + 1e-9);
+        }
+      }
+    }
+  });
+
+  it('classifies adapter errors even after a "MOTION falhou na etapa" prefix', () => {
+    const issue = classifyMotionError('Erro: MOTION falhou na etapa source (exit status: 1): [INVALID_COMPOSITION] scene-1.duration_sec precisa ser um número entre 0.001 e 2.', 'export');
+    expect(issue.category).toBe('component-invalid');
+    expect(issue.message).toBe('scene-1.duration_sec precisa ser um número entre 0.001 e 2.');
   });
 });

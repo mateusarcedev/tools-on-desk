@@ -117,9 +117,36 @@ describe('Creative Studio Frontend Component Tests', () => {
     fireEvent.click(screen.getByText('Próximo: Mensagem & Oferta →'));
     expect(screen.getByText('Benefício ou Oferta de Destaque')).toBeInTheDocument();
 
-    // Finish
+    // Without any user text or filled field there is nothing to plan: finish is disabled.
+    expect(screen.getByText('Estruturar Projeto no Estúdio').closest('button')).toBeDisabled();
+  });
+
+  it('BriefingAssistant keeps the typed briefing verbatim and never pre-fills commercial data', () => {
+    const handleComplete = vi.fn();
+    render(<BriefingAssistant basePrompt="Publicidade para a loja do parlindo" onComplete={handleComplete} onCancel={vi.fn()} />);
+    fireEvent.click(screen.getByText('Próximo: Estilo & Tom →'));
+    fireEvent.click(screen.getByText('Próximo: Mensagem & Oferta →'));
+    expect((screen.getByLabelText('Oferta ou benefício') as HTMLInputElement).value).toBe('');
+    expect((screen.getByLabelText('Chamada principal') as HTMLInputElement).value).toBe('');
     fireEvent.click(screen.getByText('Estruturar Projeto no Estúdio'));
-    expect(handleComplete).toHaveBeenCalled();
+    const result = handleComplete.mock.calls[0][0];
+    expect(result.prompt.startsWith('Publicidade para a loja do parlindo')).toBe(true);
+    expect(result.prompt).not.toMatch(/50%|frete grátis|gadget|mega oferta/i);
+    expect(result.style).toBeUndefined();
+  });
+
+  it('BriefingAssistant includes only the fields the user filled, labelled as user-provided', () => {
+    const handleComplete = vi.fn();
+    render(<BriefingAssistant basePrompt="Loja do Parlindo" onComplete={handleComplete} onCancel={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText('Nicho ou categoria'), { target: { value: 'Moda & Acessórios' } });
+    fireEvent.click(screen.getByText('Próximo: Estilo & Tom →'));
+    fireEvent.click(screen.getByText('Próximo: Mensagem & Oferta →'));
+    fireEvent.change(screen.getByLabelText('Oferta ou benefício'), { target: { value: 'Frete grátis acima de R$ 200' } });
+    fireEvent.click(screen.getByText('Estruturar Projeto no Estúdio'));
+    const { prompt } = handleComplete.mock.calls[0][0];
+    expect(prompt).toContain('Segmento: Moda & Acessórios');
+    expect(prompt).toContain('Oferta/benefício informado pelo usuário: "Frete grátis acima de R$ 200"');
+    expect(prompt).not.toContain('Objetivo:');
   });
 
   it('renders StoryboardApprover and toggles approval state', () => {

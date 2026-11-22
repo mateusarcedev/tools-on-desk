@@ -21,6 +21,21 @@ function recordingCanvasContext(texts: string[]): CanvasRenderingContext2D {
 }
 
 describe('renderMotionCanvasFrame', () => {
+  it('missing approved image (e.g. invented "Gadget Hero") draws a pending placeholder and reports it, never crashes', () => {
+    const texts: string[] = [];
+    const context = recordingCanvasContext(texts);
+    const composition = {
+      id: 'missing-asset', title: 'Missing asset', width: 640, height: 360, fps: 30, duration_sec: 1, background_color: '#0B0F10',
+      scenes: [{ id: 's', title: 'S', start_time: 0, duration_sec: 1, layers: [{
+        id: 'hero', layer_type: 'image', name: 'Gadget Hero', content: '', asset_id: 'gadget-hero',
+        start_time: 0, duration_sec: 1, x: 0, y: 0, width: 0.5, height: 0.5, opacity: 1, scale: 1, rotation: 0, color: '#FFFFFF', z_index: 0,
+      }] }],
+    } as MotionComposition;
+    const diagnostics = renderMotionCanvasFrame(context, composition, 0.5, 640, 360);
+    expect(texts).toContain('Asset pendente');
+    expect(diagnostics).toEqual([expect.objectContaining({ layerId: 'hero', kind: 'missing_asset' })]);
+  });
+
   it('fails visibly when a composition contains an unsupported layer type', () => {
     const context = {
       fillRect: vi.fn(),
