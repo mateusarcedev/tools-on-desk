@@ -71,6 +71,11 @@ nodeTest('the app writes the document: CSP first, assets embedded, script closed
     assert.doesNotMatch(html, /asset:demo-lua/);
     assert.equal((html.match(/<\/script>/g) ?? []).length, 2, 'the package cannot close the host script');
     await assert.rejects(buildAuthoredHtml(base({ script: 'function onFrame(t){ eval("x") }' }), opts), (e) => e.code === 'AUTHORED_FORBIDDEN');
+    // Preview page: host-owned postMessage bridge that only trusts the embedding parent.
+    const preview = await buildAuthoredHtml(base(), { ...opts, preview: true });
+    assert.match(preview.html, /e\.source!==window\.parent/);
+    assert.match(preview.html, /type:'motion-ready'/);
+    assert.doesNotMatch(html, /motion-seek/, 'export page has no message bridge');
   } finally { await rm(work, { recursive: true, force: true }); }
 });
 

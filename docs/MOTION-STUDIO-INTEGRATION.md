@@ -88,3 +88,35 @@ in the UI until validation passes; saved projects reopen untouched ("Abrir no Mo
 presence), `cargo test --test m17_svg_export -- --ignored` (real app pipeline). The user's real
 project, once its 3 SVG layers use generators and its 3 icons use `lucide:` ids, validates and
 renders (1080×1920, 600 frames, 20 s).
+
+## M18 — quality defects, critic/repair and authored compositions
+
+**Root causes in the real 40 s video (project `008e24c4`):** the agent wrote layer `x`/`y` as
+centres (17/20 layers), while the Scene Graph uses the top-left corner — every layer slid half its
+size right/down (titles clipped by 25–546 px, left half of the frame empty, backgrounds covering
+half the canvas); text was a single unwrapped line; shapes printed `content` ("circle", "ring") as
+text; icons lost the root `fill="none" stroke=…` attributes and rendered black.
+
+**Fixed:** runtime text layout (measured wrap/fit/vertical centring, `data-fit-scale`), shape
+semantics (`component_data.shape`, label/aria separate, legacy geometry words read as geometry),
+inherited SVG root attributes, planner contract (top-left, pivot, 6% safe area, shapes).
+
+**Critic (scripts/motion_critic.mjs, deterministic, not aesthetic):** static (ANCHOR_AS_CENTER,
+SHAPE_LABEL, safe-area boxes, timing gaps, plan divergence) + real-browser timeline measurements
+(TEXT_CLIPPED, TEXT_OUTSIDE_SAFE_AREA, TEXT_SHRUNK, LAYER_OUT_OF_FRAME, TEXT_OVERLAP,
+EMPTY_INTERVAL with transition/intentional exemptions, ICON_LOW_CONTRAST on real pixels).
+Repairs are pure patches: structural ones are safe (applied in ≤2 rounds when the user clicks),
+the rest (anchor reinterpretation, colour, widening, large moves) need approval. The real project:
+FAIL (anchor + 7 clipped titles) → after the approved anchor repair + safe repairs: WARN (glow
+circle partly off-frame, two text boxes near the safe-area edge, one 0.5 s empty moment).
+
+**Two paths:** (A) parameterised Scene Graph + MOTION Core components; (B) authored compositions:
+a producer agent (tools disabled) writes a page for the briefing, guided by hash-verified Skills
+of the managed package (`explainer-motion`, `shorts-director`, `story-studio` + `motion-director`).
+Validation, CSP-locked assembly, sandboxed pre-execution and the isolated preview are described in
+`docs/AUTHORED-COMPOSITION-SECURITY.md`. Preview, validation, critic and export use the same page.
+
+**Still not integrated:** the critic is not an aesthetic judge; authored issues are fixed by
+regenerating/editing the package (no automatic code repair loop); the repo-only producer Skills
+(hyperframes, lemo-opuscar, video-shotcraft/Remotion) are not in the public package; no live agent
+generation was exercised here (quota); fonts are still not embedded in Scene Graph exports.
