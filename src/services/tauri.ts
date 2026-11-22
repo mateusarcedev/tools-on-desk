@@ -46,6 +46,7 @@ import {
   CreativeSkill,
   CreativeTemplate,
   AgentInfo,
+  AgentRunEvent,
   EnhancePromptResult,
   GenerationMetadata,
   ImageModelCapabilities,
@@ -1015,62 +1016,32 @@ export const TauriService = {
 
   async listAgentEngines(): Promise<AgentInfo[]> {
     if (!isTauri()) {
-      return [
-        {
-          id: 'codex',
-          name: 'OpenAI Codex',
-          binary_path: '/usr/local/bin/codex',
-          version: 'codex-cli 0.164.0',
-          auth_status: 'authenticated',
-          account_info: 'ChatGPT Subscription (Mock)',
-          default_model: 'gpt-6-sol',
-          available_models: [
-            { id: 'gpt-6-sol', name: 'GPT-6 Sol', description: 'Direção artística avançada' },
-            { id: 'o3-mini', name: 'o3-mini', description: 'Raciocínio lógico estruturado' },
-          ],
-          supports_streaming: true,
-          is_subscription: true,
-        },
-        {
-          id: 'antigravity',
-          name: 'Google Antigravity',
-          binary_path: '/usr/local/bin/agy',
-          version: '1.4.10',
-          auth_status: 'authenticated',
-          account_info: 'Google Antigravity Subscription (Mock)',
-          default_model: 'gemini-3.8-flash-high',
-          available_models: [
-            { id: 'gemini-3.8-flash-high', name: 'Gemini 3.8 Flash High', description: 'Multimodal de altíssima velocidade' },
-            { id: 'claude-sonnet-4.6', name: 'Claude Sonnet 4.6', description: 'Composição visual refinada' },
-          ],
-          supports_streaming: true,
-          is_subscription: true,
-        },
-        {
-          id: 'claude_code',
-          name: 'Claude Code',
-          binary_path: null,
-          version: null,
-          auth_status: 'not_installed',
-          account_info: null,
-          default_model: 'claude-3-7-sonnet',
-          available_models: [],
-          supports_streaming: true,
-          is_subscription: true,
-        },
-        {
-          id: 'opencode',
-          name: 'OpenCode',
-          binary_path: null,
-          version: null,
-          auth_status: 'not_installed',
-          account_info: null,
-          default_model: 'opencode-default',
-          available_models: [],
-          supports_streaming: true,
-          is_subscription: false,
-        },
-      ];
+      // Mock explícito, restrito ao navegador (sem backend Tauri): nunca usado no app desktop.
+      const base = {
+        binary_path: null,
+        version: null,
+        account_info: null,
+        default_model: null,
+        available_models: [],
+        supports_streaming: false,
+        is_subscription: false,
+        kind: 'local' as const,
+        environment: 'Navegador (mock)',
+        integration: null,
+        auth_method: null,
+        detail: 'Backend Tauri indisponível: execute o app desktop para detectar agentes reais.',
+        warnings: [],
+        login_hint: null,
+        other_environment_path: null,
+      };
+      return (['claude_code', 'codex', 'antigravity'] as const).map((id) => ({
+        ...base,
+        id,
+        name: id === 'claude_code' ? 'Claude Code' : id === 'codex' ? 'OpenAI Codex' : 'Google Antigravity',
+        auth_status: 'not_installed' as const,
+        availability: 'not_found' as const,
+        selectable: false,
+      }));
     }
     return await invoke<AgentInfo[]>('list_agent_engines');
   },
@@ -1083,12 +1054,44 @@ export const TauriService = {
     return await invoke<AgentInfo>('get_agent_engine_status', { agentId });
   },
 
-  async executeAgentPrompt(agentId: string, prompt: string, model?: string): Promise<string> {
+  async executeAgentPrompt(
+    agentId: string,
+    prompt: string,
+    model?: string,
+    opts?: { runId?: string; timeoutSecs?: number; systemInstruction?: string }
+  ): Promise<string> {
     if (!isTauri()) {
       mockGuard('executeAgentPrompt');
       return `[Mock resposta de ${agentId}]: Processamento concluído com sucesso.`;
     }
-    return await invoke<string>('execute_agent_prompt', { agentId, prompt, model });
+    // O comando Rust recebe um único argumento `payload` (ExecuteAgentPromptPayload).
+    return await invoke<string>('execute_agent_prompt', {
+      payload: {
+        agent_id: agentId,
+        prompt,
+        model: model || null,
+        system_instruction: opts?.systemInstruction ?? null,
+        run_id: opts?.runId ?? null,
+        timeout_secs: opts?.timeoutSecs ?? null,
+      },
+    });
+  },
+
+  async cancelAgentRun(runId: string): Promise<boolean> {
+    if (!isTauri()) return false;
+    return await invoke<boolean>('cancel_agent_run', { runId });
+  },
+
+  async setAgentBinaryOverride(agentId: string, path: string | null): Promise<void> {
+    if (!isTauri()) return;
+    await invoke<void>('set_agent_binary_override', { agentId, path });
+  },
+
+  /** Escuta eventos de progresso das execuções de agentes. Retorna a função de cancelamento da escuta. */
+  async onAgentRunEvent(handler: (e: AgentRunEvent) => void): Promise<() => void> {
+    if (!isTauri()) return () => {};
+    const { listen } = await import('@tauri-apps/api/event');
+    return await listen<AgentRunEvent>('agent-run-event', (ev) => handler(ev.payload));
   },
 
   async enhanceImagePrompt(
@@ -1098,22 +1101,40 @@ export const TauriService = {
     references?: ProcessedReference[]
   ): Promise<EnhancePromptResult> {
     if (!isTauri()) {
+      mockGuard('enhanceImagePrompt');
       return {
         original_prompt: prompt,
-        enhanced_prompt: `${prompt}, ultra-detailed, cinematic lighting, 8k resolution, photorealistic, intricate textures, master art direction`,
+        enhanced_prompt: prompt,
         agent_id: agentId || 'codex',
-        model: model || 'gpt-6-sol',
-        reasoning: 'Adicionados modificadores de volumetria de luz e nitidez fotorrealista para o modelo FLUX/SD.',
-        recommended_style: 'cinematic',
-        recommended_ratio: '16:9',
+        model: model || '',
+        reasoning: null,
+        recommended_style: null,
+        recommended_ratio: null,
       };
     }
-    return await invoke<EnhancePromptResult>('enhance_image_prompt', {
+    // O backend devolve `EnhancePromptResult` com nomes próprios; normaliza para o tipo da UI.
+    const raw = await invoke<{
+      original_prompt: string;
+      enhanced_prompt: string;
+      creative_reasoning: string | null;
+      recommended_aspect_ratio: string | null;
+      recommended_style: string | null;
+      agent_used: string;
+    }>('enhance_image_prompt', {
+      agentId: agentId || 'codex',
+      model: model || null,
       prompt,
-      agentId,
-      model,
-      references,
+      references: references ?? null,
     });
+    return {
+      original_prompt: raw.original_prompt,
+      enhanced_prompt: raw.enhanced_prompt,
+      agent_id: raw.agent_used,
+      model: model || '',
+      reasoning: raw.creative_reasoning,
+      recommended_style: raw.recommended_style,
+      recommended_ratio: raw.recommended_aspect_ratio,
+    };
   },
 
   // ==========================================

@@ -313,8 +313,20 @@ export type AgentAuthStatus =
   | 'not_installed'
   | 'unauthenticated'
   | 'authenticated'
+  | 'unverified'
   | 'rate_limited'
   | 'error';
+
+export type AgentAvailability =
+  | 'ready'
+  | 'unauthenticated'
+  | 'auth_unverified'
+  | 'not_found'
+  | 'other_environment'
+  | 'unsupported'
+  | 'check_error';
+
+export type AgentKind = 'local' | 'api';
 
 export interface AgentModel {
   id: string;
@@ -333,6 +345,23 @@ export interface AgentInfo {
   available_models: AgentModel[];
   supports_streaming: boolean;
   is_subscription: boolean;
+  kind: AgentKind;
+  availability: AgentAvailability;
+  environment: string | null;
+  integration: string | null;
+  auth_method: string | null;
+  detail: string | null;
+  warnings: string[];
+  login_hint: string | null;
+  other_environment_path: string | null;
+  selectable: boolean;
+}
+
+export interface AgentRunEvent {
+  run_id: string;
+  kind: 'started' | 'progress' | 'message' | 'completed' | 'failed' | 'canceled';
+  text: string | null;
+  elapsed_ms: number;
 }
 
 export interface EnhancePromptResult {
@@ -605,6 +634,10 @@ export interface MotionBriefing {
   audience?: string;
   brand_identity?: string;
   references: ReferenceInput[];
+  /** Agente local (claude_code | codex | antigravity | opencode). Ausente/"nvidia" = fluxo original. */
+  agent_id?: string;
+  agent_model?: string;
+  agent_run_id?: string;
 }
 
 export interface ReferenceInput {

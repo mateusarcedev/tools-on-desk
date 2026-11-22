@@ -9,11 +9,22 @@ import { ReferenceFilesManager } from '../components/creative/image/ReferenceFil
 import { GenerationMetadataModal } from '../components/creative/image/GenerationMetadataModal';
 import { TauriService } from '../services/tauri';
 import { ProcessedReference } from '../types/creative';
+import { READY_CODEX, UNVERIFIED_AGY, NVIDIA_API } from './agentFixtures';
 
 describe('AI Image Studio 2.0 & Subscription Agents Tests', () => {
   it('renders PromptEnhancerWidget and enhances prompt with selected agent', async () => {
     const handleApply = vi.fn();
     const handleToast = vi.fn();
+    vi.spyOn(TauriService, 'listAgentEngines').mockResolvedValue([READY_CODEX, UNVERIFIED_AGY, NVIDIA_API]);
+    const enhance = vi.spyOn(TauriService, 'enhanceImagePrompt').mockResolvedValue({
+      original_prompt: 'Fotografia de perfume minimalista',
+      enhanced_prompt: 'Fotografia de perfume minimalista, ultra-detailed',
+      agent_id: 'codex',
+      model: '',
+      reasoning: null,
+      recommended_style: 'cinematic',
+      recommended_ratio: '16:9',
+    });
 
     render(
       <PromptEnhancerWidget
@@ -26,9 +37,12 @@ describe('AI Image Studio 2.0 & Subscription Agents Tests', () => {
     // Initial heading should be present
     expect(screen.getByText(/Direção de Arte com Agente/i)).toBeInTheDocument();
 
-    // Click "Aprimorar com Agente"
+    // Click "Aprimorar com Agente" (habilitado só depois de detectar um agente utilizável)
     const enhanceBtn = screen.getByText(/Aprimorar com Agente/i);
+    await waitFor(() => expect(enhanceBtn.closest('button')).not.toBeDisabled());
     fireEvent.click(enhanceBtn);
+    await waitFor(() => expect(enhance).toHaveBeenCalled());
+    expect(enhance.mock.calls[0][1]).toBe('codex');
 
     // Wait for the result card to expand
     await waitFor(() => {
@@ -121,7 +135,8 @@ describe('AI Image Studio 2.0 & Subscription Agents Tests', () => {
   });
 
   it('renders AiAgentsSettings with detected CLI engines and executes prompt', async () => {
-    const execSpy = vi.spyOn(TauriService, 'executeAgentPrompt');
+    vi.spyOn(TauriService, 'listAgentEngines').mockResolvedValue([READY_CODEX, UNVERIFIED_AGY, NVIDIA_API]);
+    const execSpy = vi.spyOn(TauriService, 'executeAgentPrompt').mockResolvedValue('ok');
 
     render(<AiAgentsSettings />);
 
@@ -132,8 +147,8 @@ describe('AI Image Studio 2.0 & Subscription Agents Tests', () => {
     });
 
     // Execute button
-    const runBtn = screen.getByRole('button', { name: /Executar no Agente/i });
-    expect(runBtn).not.toBeDisabled();
+    const runBtn = await screen.findByRole('button', { name: /Executar \(consome cota\)/i });
+    await waitFor(() => expect(runBtn).not.toBeDisabled());
 
     fireEvent.click(runBtn);
 

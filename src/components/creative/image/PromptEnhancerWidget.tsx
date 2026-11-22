@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { AgentInfo, EnhancePromptResult, ProcessedReference } from '../../../types/creative';
+import { isRunnableLocalAgent, pickDefaultAgent } from '../../../services/agents';
 import { TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
@@ -18,7 +19,7 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
   onShowToast,
 }) => {
   const [agents, setAgents] = useState<AgentInfo[]>([]);
-  const [selectedAgentId, setSelectedAgentId] = useState<string>('codex');
+  const [selectedAgentId, setSelectedAgentId] = useState<string>('');
   const [selectedModel, setSelectedModel] = useState<string>('');
   const [isEnhancing, setIsEnhancing] = useState<boolean>(false);
   const [result, setResult] = useState<EnhancePromptResult | null>(null);
@@ -29,15 +30,10 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
     TauriService.listAgentEngines()
       .then((data) => {
         if (!isMounted) return;
-        setAgents(data);
-        const authenticatedAgent = data.find((a) => a.auth_status === 'authenticated');
-        if (authenticatedAgent) {
-          setSelectedAgentId(authenticatedAgent.id);
-          setSelectedModel(authenticatedAgent.default_model || authenticatedAgent.available_models[0]?.id || '');
-        } else if (data.length > 0) {
-          setSelectedAgentId(data[0].id);
-          setSelectedModel(data[0].default_model || data[0].available_models[0]?.id || '');
-        }
+        setAgents(data.filter((a) => (a.kind ?? 'local') === 'local'));
+        const pick = pickDefaultAgent(data);
+        setSelectedAgentId(pick?.id ?? '');
+        setSelectedModel(pick?.default_model || '');
       })
       .catch((err) => {
         console.warn('Erro ao listar agentes de IA:', err);
@@ -53,7 +49,7 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
     setSelectedAgentId(agentId);
     const target = agents.find((a) => a.id === agentId);
     if (target) {
-      setSelectedModel(target.default_model || target.available_models[0]?.id || '');
+      setSelectedModel(target.default_model || '');
     }
   };
 
@@ -118,15 +114,17 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
               fontFamily: 'Geist, sans-serif',
             }}
           >
+            {agents.length === 0 && <option value="">Nenhum agente local</option>}
             {agents.map((ag) => (
-              <option key={ag.id} value={ag.id}>
-                {ag.name} {ag.auth_status === 'authenticated' ? '✓ (Assinatura)' : ag.binary_path ? '⚠ (Não autenticado)' : '✗ (Não instalado)'}
+              <option key={ag.id} value={ag.id} disabled={!isRunnableLocalAgent(ag)}>
+                {ag.name} {ag.availability === 'ready' ? '✓ autenticado' : ag.availability === 'auth_unverified' ? '• login não verificável' : ag.availability === 'unauthenticated' ? '⚠ não autenticado' : '✗ indisponível'}
               </option>
             ))}
           </select>
 
           {activeAgent && activeAgent.available_models.length > 0 && (
             <select
+              aria-label="Modelo do agente"
               value={selectedModel}
               onChange={(e) => setSelectedModel(e.target.value)}
               style={{
@@ -140,6 +138,7 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
                 fontFamily: 'var(--mono, monospace)',
               }}
             >
+              <option value="">Modelo padrão da CLI</option>
               {activeAgent.available_models.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.name}
@@ -168,7 +167,7 @@ export const PromptEnhancerWidget: React.FC<PromptEnhancerWidgetProps> = ({
         <Button
           size="sm"
           variant="primary"
-          disabled={isEnhancing || !currentPrompt.trim()}
+          disabled={isEnhancing || !currentPrompt.trim() || !activeAgent || !isRunnableLocalAgent(activeAgent)}
           onClick={handleEnhance}
           style={{ height: 28, fontSize: 12 }}
         >
