@@ -108,7 +108,7 @@ mod tests {
         assert!(spec.pages >= 2);
         assert!(spec.dpi > 0);
 
-        let out = PosterEngine::generate_pdf(&options, |_| {}).expect("Falha ao gerar PDF");
+        let out = PosterEngine::generate_pdf(&options, None, |_| {}).expect("Falha ao gerar PDF");
         assert!(std::path::Path::new(&out).exists());
         let meta = std::fs::metadata(&out).unwrap();
         assert!(meta.len() > 1000);
@@ -171,7 +171,8 @@ mod tests {
         assert!((spec.total_h_cm - 82.0).abs() < 0.2);
         assert!((spec.human_scale_ratio - 2.19).abs() < 0.1);
 
-        let out = PosterEngine::generate_pdf(&options, |_| {}).expect("Falha ao gerar PDF 4x3");
+        let out =
+            PosterEngine::generate_pdf(&options, None, |_| {}).expect("Falha ao gerar PDF 4x3");
         assert!(std::path::Path::new(&out).exists());
         let meta = std::fs::metadata(&out).unwrap();
         assert!(meta.len() > 1000);
@@ -240,6 +241,303 @@ mod tests {
         assert!(DownloadEngine::validate_url("http://169.254.169.254/latest/meta-data/").is_err());
         assert!(DownloadEngine::validate_url("file:///etc/passwd").is_err());
         assert!(DownloadEngine::validate_url("ftp://server.com").is_err());
+
+        // Advanced SSRF Bypasses (Authority injection, IPv6 brackets, decimal/octal evasion)
+        assert!(DownloadEngine::validate_url("http://user:pass@127.0.0.1:8080/admin").is_err());
+        assert!(DownloadEngine::validate_url("http://attacker:secret@localhost/secret").is_err());
+        assert!(DownloadEngine::validate_url("http://foo:bar@192.168.0.1/status").is_err());
+        assert!(DownloadEngine::validate_url("http://[::1]:8080/test").is_err());
+        assert!(DownloadEngine::validate_url("http://2130706433/").is_err()); // 127.0.0.1 in integer
+        assert!(DownloadEngine::validate_url("http://0177.0.0.1/").is_err()); // octal 127.0.0.1
+    }
+
+    #[test]
+    fn test_poster_engine_webp_support() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_poster_webp_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let webp_path = temp_dir.join("test.webp");
+        let pdf_path = temp_dir.join("output_webp.pdf");
+
+        // Create a 200x200 image and encode as WebP
+        let img = image::DynamicImage::ImageRgb8(RgbImage::from_fn(200, 200, |x, y| {
+            Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        }));
+        img.save_with_format(&webp_path, image::ImageFormat::WebP)
+            .expect("Falha ao salvar WebP");
+
+        let options = PosterOptions {
+            paper: "A4".into(),
+            custom_w_mm: None,
+            custom_h_mm: None,
+            orientation: "Retrato".into(),
+            mode: "Por páginas".into(),
+            cols: 2,
+            width_cm: 40.0,
+            margin_mm: 10.0,
+            overlap_mm: 5.0,
+            crop_marks: true,
+            page_numbers: true,
+            effect: "Original".into(),
+            dot_shape: None,
+            dot_pitch_mm: None,
+            min_dot_size: None,
+            max_dot_size: None,
+            brightness: None,
+            contrast: None,
+            invert: None,
+            intensity: None,
+            dot_color: None,
+            bg_color: None,
+            rotate_deg: None,
+            source_path: webp_path.to_str().unwrap().into(),
+            target_pdf: pdf_path.to_str().unwrap().into(),
+        };
+
+        let spec =
+            PosterEngine::calculate_spec(&options).expect("Spec de WebP deve calcular com sucesso");
+        assert_eq!(spec.cols, 2);
+        assert_eq!(spec.img_w, 200);
+        assert_eq!(spec.img_h, 200);
+
+        let out = PosterEngine::generate_pdf(&options, None, |_| {})
+            .expect("PDF a partir de WebP deve ser gerado");
+        assert!(std::path::Path::new(&out).exists());
+
+        let doc = lopdf::Document::load(&out).expect("PDF gerado deve ser válido no lopdf");
+        let pages = doc.get_pages();
+        assert_eq!(pages.len(), spec.pages as usize);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_poster_engine_cancellation_cleanup() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_poster_cancel_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let img_path = temp_dir.join("input.png");
+        let pdf_path = temp_dir.join("cancelled.pdf");
+
+        let img = RgbImage::from_fn(300, 300, |_, _| Rgb([200, 200, 200]));
+        img.save(&img_path).unwrap();
+
+        let options = PosterOptions {
+            paper: "A4".into(),
+            custom_w_mm: None,
+            custom_h_mm: None,
+            orientation: "Retrato".into(),
+            mode: "Por páginas".into(),
+            cols: 3,
+            width_cm: 60.0,
+            margin_mm: 10.0,
+            overlap_mm: 5.0,
+            crop_marks: true,
+            page_numbers: true,
+            effect: "Original".into(),
+            dot_shape: None,
+            dot_pitch_mm: None,
+            min_dot_size: None,
+            max_dot_size: None,
+            brightness: None,
+            contrast: None,
+            invert: None,
+            intensity: None,
+            dot_color: None,
+            bg_color: None,
+            rotate_deg: None,
+            source_path: img_path.to_str().unwrap().into(),
+            target_pdf: pdf_path.to_str().unwrap().into(),
+        };
+
+        // Create an already-cancelled token
+        let cancel_token = Arc::new(AtomicBool::new(true));
+        let res = PosterEngine::generate_pdf(&options, Some(cancel_token), |_| {});
+        assert!(res.is_err());
+        match res {
+            Err(crate::error::AppError::Canceled) => {}
+            other => panic!("Esperado AppError::Canceled, obtido {:?}", other),
+        }
+
+        // Target PDF should be deleted on cancellation
+        assert!(
+            !pdf_path.exists(),
+            "Arquivo parcial deve ser removido após cancelamento"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_poster_geometric_continuity_and_pdf_structure() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_poster_geom_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let img_path = temp_dir.join("geom_input.png");
+        let pdf_path = temp_dir.join("geom_output.pdf");
+
+        // 800 x 600 image with distinct grid lines
+        let mut img = RgbImage::new(800, 600);
+        for (x, y, pixel) in img.enumerate_pixels_mut() {
+            let on_grid = (x % 50 == 0) || (y % 50 == 0);
+            *pixel = if on_grid {
+                Rgb([0, 0, 0])
+            } else {
+                Rgb([240, 240, 240])
+            };
+        }
+        img.save(&img_path).unwrap();
+
+        let options = PosterOptions {
+            paper: "A4".into(),
+            custom_w_mm: None,
+            custom_h_mm: None,
+            orientation: "Retrato".into(),
+            mode: "Por páginas".into(),
+            cols: 3,
+            width_cm: 56.0,
+            margin_mm: 10.0,
+            overlap_mm: 5.0,
+            crop_marks: true,
+            page_numbers: true,
+            effect: "Original".into(),
+            dot_shape: None,
+            dot_pitch_mm: None,
+            min_dot_size: None,
+            max_dot_size: None,
+            brightness: None,
+            contrast: None,
+            invert: None,
+            intensity: None,
+            dot_color: None,
+            bg_color: None,
+            rotate_deg: None,
+            source_path: img_path.to_str().unwrap().into(),
+            target_pdf: pdf_path.to_str().unwrap().into(),
+        };
+
+        let spec = PosterEngine::calculate_spec(&options).expect("Cálculo do spec");
+        assert_eq!(spec.cols, 3);
+        assert_eq!(spec.paper_w_mm, 210.0);
+        assert_eq!(spec.paper_h_mm, 297.0);
+
+        // Verification of math: SW = CW - OV = (210 - 20) - 5 = 185 mm. Total width = 3 * 185 + 5 = 560 mm = 56.0 cm.
+        assert_eq!(spec.total_w_cm, 56.0);
+        assert_eq!(spec.useful_w_mm, 190.0);
+        assert_eq!(spec.useful_h_mm, 277.0);
+
+        let out = PosterEngine::generate_pdf(&options, None, |_| {}).expect("Geração do PDF");
+        let doc = lopdf::Document::load(&out).expect("Carregamento do PDF via lopdf");
+
+        let pages = doc.get_pages();
+        assert_eq!(pages.len(), spec.pages as usize);
+
+        // Verify physical dimensions in points for each page: A4 in points = 210 * 72 / 25.4 = 595.276, 297 * 72 / 25.4 = 841.890
+        let expected_pw_pt = 210.0 * 72.0 / 25.4;
+        let expected_ph_pt = 297.0 * 72.0 / 25.4;
+
+        for (_page_num, page_id) in pages {
+            let page_dict = doc.get_dictionary(page_id).expect("Dicionário da página");
+            if let Ok(media_box) = page_dict.get(b"MediaBox") {
+                if let Ok(arr) = media_box.as_array() {
+                    assert_eq!(arr.len(), 4);
+                    let w_pt = arr[2]
+                        .as_float()
+                        .map(|v| v as f64)
+                        .or_else(|_| arr[2].as_i64().map(|v| v as f64))
+                        .unwrap();
+                    let h_pt = arr[3]
+                        .as_float()
+                        .map(|v| v as f64)
+                        .or_else(|_| arr[3].as_i64().map(|v| v as f64))
+                        .unwrap();
+                    assert!(
+                        (w_pt - expected_pw_pt).abs() < 1.0,
+                        "Largura física da página em pt deve ser A4"
+                    );
+                    assert!(
+                        (h_pt - expected_ph_pt).abs() < 1.0,
+                        "Altura física da página em pt deve ser A4"
+                    );
+                }
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_poster_landscape_orientation_dimensions() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_poster_land_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let img_path = temp_dir.join("land_input.png");
+        let pdf_path = temp_dir.join("land_output.pdf");
+
+        let img = RgbImage::from_fn(400, 200, |_, _| Rgb([100, 150, 200]));
+        img.save(&img_path).unwrap();
+
+        let options = PosterOptions {
+            paper: "A4".into(),
+            custom_w_mm: None,
+            custom_h_mm: None,
+            orientation: "Paisagem".into(),
+            mode: "Por páginas".into(),
+            cols: 2,
+            width_cm: 50.0,
+            margin_mm: 10.0,
+            overlap_mm: 5.0,
+            crop_marks: true,
+            page_numbers: true,
+            effect: "Original".into(),
+            dot_shape: None,
+            dot_pitch_mm: None,
+            min_dot_size: None,
+            max_dot_size: None,
+            brightness: None,
+            contrast: None,
+            invert: None,
+            intensity: None,
+            dot_color: None,
+            bg_color: None,
+            rotate_deg: None,
+            source_path: img_path.to_str().unwrap().into(),
+            target_pdf: pdf_path.to_str().unwrap().into(),
+        };
+
+        let spec = PosterEngine::calculate_spec(&options).expect("Cálculo Paisagem");
+        // In landscape, width and height of A4 paper swap (297 x 210)
+        assert_eq!(spec.paper_w_mm, 297.0);
+        assert_eq!(spec.paper_h_mm, 210.0);
+
+        let out = PosterEngine::generate_pdf(&options, None, |_| {}).expect("Geração Paisagem");
+        let doc = lopdf::Document::load(&out).expect("Leitura Paisagem lopdf");
+        let pages = doc.get_pages();
+        let expected_pw_pt = 297.0 * 72.0 / 25.4;
+        let expected_ph_pt = 210.0 * 72.0 / 25.4;
+
+        for (_page_num, page_id) in pages {
+            let page_dict = doc.get_dictionary(page_id).unwrap();
+            let media_box = page_dict.get(b"MediaBox").unwrap().as_array().unwrap();
+            let w_pt = media_box[2]
+                .as_float()
+                .map(|v| v as f64)
+                .or_else(|_| media_box[2].as_i64().map(|v| v as f64))
+                .unwrap();
+            let h_pt = media_box[3]
+                .as_float()
+                .map(|v| v as f64)
+                .or_else(|_| media_box[3].as_i64().map(|v| v as f64))
+                .unwrap();
+            assert!((w_pt - expected_pw_pt).abs() < 1.0);
+            assert!((h_pt - expected_ph_pt).abs() < 1.0);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
     #[tokio::test]

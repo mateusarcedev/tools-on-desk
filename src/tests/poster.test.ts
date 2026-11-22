@@ -87,4 +87,49 @@ describe('Poster Studio Calculations & Rasterbator Parity', () => {
     expect(sw).toBeCloseTo(249.0, 1);
     expect(sh).toBeCloseTo(185.5, 1);
   });
+
+  it('calculates columns and rows correctly for target width mode (Por largura)', () => {
+    const pw = 210; // A4
+    const ph = 297;
+    const margin = 10;
+    const overlap = 5;
+
+    const cw = pw - 2 * margin; // 190 mm
+    const ch = ph - 2 * margin; // 277 mm
+    const sw = cw - overlap; // 185 mm
+    const sh = ch - overlap; // 272 mm
+
+    // Target width: 100 cm = 1000 mm
+    const targetWmm = 1000;
+    // Cols = ceil((targetWmm - overlap) / sw) = ceil((1000 - 5) / 185) = ceil(995 / 185) = ceil(5.378) = 6 cols
+    const cols = Math.ceil((targetWmm - overlap) / sw);
+    expect(cols).toBe(6);
+
+    // Aspect ratio 16:9 = 1.7778
+    const ar = 16 / 9;
+    const totalHmm = targetWmm / ar; // 562.5 mm
+    const rows = Math.ceil((totalHmm - overlap) / sh); // ceil((562.5 - 5) / 272) = ceil(557.5 / 272) = 3 rows
+    expect(rows).toBe(3);
+
+    const totalPages = cols * rows;
+    expect(totalPages).toBe(18);
+  });
+
+  it('correctly constructs target PDF paths cross-platform without invalid separators', () => {
+    const outName = 'poster_4x3.pdf';
+
+    // Windows style path
+    const winDir = 'C:\\Users\\User\\Downloads\\ToolsOnDesk';
+    const winSep = winDir.includes('\\') ? '\\' : '/';
+    const winClean = winDir.replace(/[\\/]+$/, '');
+    const winTarget = `${winClean}${winSep}${outName}`;
+    expect(winTarget).toBe('C:\\Users\\User\\Downloads\\ToolsOnDesk\\poster_4x3.pdf');
+
+    // Linux style path
+    const linuxDir = '/home/user/Downloads/ToolsOnDesk';
+    const linuxSep = linuxDir.includes('\\') ? '\\' : '/';
+    const linuxClean = linuxDir.replace(/[\\/]+$/, '');
+    const linuxTarget = `${linuxClean}${linuxSep}${outName}`;
+    expect(linuxTarget).toBe('/home/user/Downloads/ToolsOnDesk/poster_4x3.pdf');
+  });
 });
