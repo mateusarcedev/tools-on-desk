@@ -1,12 +1,11 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { compositionToMotionHtml } from './motion_composition_adapter.mjs';
 
 const [action, runtimeRoot, inputPath, outputPath, manifestPath, assetRootPath] = process.argv.slice(2);
 
 if (!runtimeRoot || !action) {
-  throw new Error('Uso: motion_adapter_cli.mjs <composition|preview|contact-sheet> <runtime> ...');
+  throw new Error('Uso: motion_adapter_cli.mjs <composition|preview> <runtime> ...');
 }
 
 if (action === 'composition') {
@@ -53,15 +52,6 @@ if (action === 'preview') {
       layerId: error?.details?.layerId ?? null,
     }) + '\n');
   }
-  process.exit(0);
-}
-
-if (action === 'contact-sheet') {
-  if (!inputPath || !outputPath) throw new Error('contact-sheet requer frames e caminho de saída.');
-  const corePath = path.join(runtimeRoot, 'node_modules/@technomanceer/motion-core/index.js');
-  const core = await import(pathToFileURL(corePath).href);
-  const result = await core.buildContactSheet(inputPath, outputPath, { title: 'ToolsOnDesk · MOTION Studio' });
-  process.stdout.write(JSON.stringify({ status: 'PASS', result }) + '\n');
   process.exit(0);
 }
 

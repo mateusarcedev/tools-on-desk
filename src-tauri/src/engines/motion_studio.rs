@@ -56,6 +56,7 @@ struct MotionDimensions {
     frames: u32,
 }
 
+#[derive(Debug)]
 struct ProcessOutput {
     status: std::process::ExitStatus,
     stdout: Vec<String>,
@@ -103,25 +104,104 @@ impl MotionStudioManager {
         ]
     }
 
-    pub fn render_video_args(
+    /// FFmpeg arguments that assemble the numbered PNG frames (`0000.png`, `0001.png`, ...) into
+    /// the H.264 MP4 the app delivers. Same encoding contract the MOTION assembler used (CFR at
+    /// `fps`, libx264 CRF, yuv420p, faststart, AAC 192k when there is audio), now run by the
+    /// managed FFmpeg without Python. `dimensions` are the frame size; odd sizes are reduced to
+    /// even because yuv420p requires it.
+    pub fn assemble_mp4_args(
         frames_dir: &Path,
         output: &Path,
         fps: u32,
         crf: u8,
         audio: Option<&Path>,
+        dimensions: (u32, u32),
     ) -> Vec<OsString> {
-        let mut args = vec![
-            "render".into(),
-            "video".into(),
-            frames_dir.as_os_str().to_owned(),
-            output.as_os_str().to_owned(),
-            format!("--fps={fps}").into(),
-            format!("--crf={crf}").into(),
+        let (width, height) = (
+            dimensions.0 - dimensions.0 % 2,
+            dimensions.1 - dimensions.1 % 2,
+        );
+        let filter = if (width, height) != dimensions {
+            format!("scale={width}:{height}:flags=lanczos,fps={fps}")
+        } else {
+            format!("fps={fps}")
+        };
+        let mut args: Vec<OsString> = vec![
+            "-v".into(),
+            "error".into(),
+            "-nostats".into(),
+            "-progress".into(),
+            "pipe:1".into(),
+            "-y".into(),
+            "-framerate".into(),
+            fps.to_string().into(),
+            "-start_number".into(),
+            "0".into(),
+            "-i".into(),
+            frames_dir.join("%04d.png").into_os_string(),
         ];
         if let Some(audio) = audio {
-            args.push(format!("--audio={}", audio.to_string_lossy()).into());
+            args.push("-i".into());
+            args.push(audio.as_os_str().to_owned());
         }
+        args.extend(
+            [
+                "-vf".to_string(),
+                filter,
+                "-c:v".into(),
+                "libx264".into(),
+                "-crf".into(),
+                crf.to_string(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        if audio.is_some() {
+            args.extend(["-c:a", "aac", "-b:a", "192k", "-shortest"].map(OsString::from));
+        } else {
+            args.push("-an".into());
+        }
+        args.extend(["-movflags", "+faststart"].map(OsString::from));
+        args.push(output.as_os_str().to_owned());
         args
+    }
+
+    /// Contact sheet of the sampled frames (`0000.png`...), tiled with the managed FFmpeg.
+    pub fn contact_sheet_args(samples_dir: &Path, output: &Path, count: u32) -> Vec<OsString> {
+        let columns = count.clamp(1, 6);
+        let rows = count.max(1).div_ceil(columns);
+        vec![
+            "-v".into(),
+            "error".into(),
+            "-y".into(),
+            "-framerate".into(),
+            "1".into(),
+            "-start_number".into(),
+            "0".into(),
+            "-i".into(),
+            samples_dir.join("%04d.png").into_os_string(),
+            "-vf".into(),
+            format!("scale=320:-2,tile={columns}x{rows}:margin=8:padding=8:color=0x0B0F10").into(),
+            "-frames:v".into(),
+            "1".into(),
+            output.as_os_str().to_owned(),
+        ]
+    }
+
+    /// Size of the first frame, read from the PNG header (no decoding).
+    pub fn frame_dimensions(frames_dir: &Path) -> AppResult<(u32, u32)> {
+        image::image_dimensions(frames_dir.join("0000.png")).map_err(|error| {
+            AppError::Creative(format!(
+                "Não foi possível ler as dimensões do primeiro frame: {error}"
+            ))
+        })
+    }
+
+    /// Parses `frame=N` lines of `ffmpeg -progress pipe:1`.
+    pub fn parse_ffmpeg_progress_frame(line: &str) -> Option<u32> {
+        line.trim().strip_prefix("frame=")?.trim().parse().ok()
     }
 
     pub fn parse_rendered_frame(line: &str) -> Option<u32> {
@@ -192,6 +272,9 @@ impl MotionStudioManager {
         Ok(composition)
     }
 
+    /// Renders the composition to an MP4. Whatever fails, the run directory ends with a
+    /// `render-manifest.json` whose status is `failed` or `cancelled` plus the sanitized reason,
+    /// so there is always something to diagnose (frames are kept on failure, see `cleanup_partial`).
     pub async fn render_to_mp4<F>(
         options: &RenderMotionOptions,
         output_dir: &Path,
@@ -199,6 +282,77 @@ impl MotionStudioManager {
         app: Option<AppHandle>,
         cancel: Arc<AtomicBool>,
         progress: F,
+    ) -> AppResult<String>
+    where
+        F: Fn(f64) + Send + Sync + 'static,
+    {
+        let run_id = Uuid::new_v4().to_string();
+        let result =
+            Self::render_to_mp4_run(options, output_dir, db, app, cancel, progress, &run_id).await;
+        if let Err(error) = &result {
+            Self::record_run_failure(options, &run_id, error);
+        }
+        result
+    }
+
+    /// Makes sure a failed or cancelled run is recorded in its manifest (never overwrites a more
+    /// detailed `failed`/`cancelled` record the run already wrote).
+    fn record_run_failure(options: &RenderMotionOptions, run_id: &str, error: &AppError) {
+        let project_id = options
+            .project_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or("local-motion-project");
+        if !Self::valid_project_id(project_id) {
+            return;
+        }
+        let run_dir = crate::platform::PathManager::motion_project_dir(project_id)
+            .join("renders")
+            .join(run_id);
+        if !run_dir.is_dir() {
+            return;
+        }
+        let manifest_path = run_dir.join("render-manifest.json");
+        let mut value: serde_json::Value = fs::read(&manifest_path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_else(|| {
+                serde_json::json!({
+                    "schema": "toolsondesk-motion-render@1",
+                    "project_id": project_id,
+                    "run_id": run_id,
+                    "notes": [],
+                })
+            });
+        if matches!(value["status"].as_str(), Some("failed") | Some("cancelled")) {
+            return;
+        }
+        value["status"] = if matches!(error, AppError::Canceled) {
+            "cancelled".into()
+        } else {
+            "failed".into()
+        };
+        if !value["notes"].is_array() {
+            value["notes"] = serde_json::json!([]);
+        }
+        if let Some(notes) = value["notes"].as_array_mut() {
+            notes.push(serde_json::Value::String(
+                crate::utils::sanitize_error_text(&error.to_string()),
+            ));
+        }
+        if let Ok(bytes) = serde_json::to_vec_pretty(&value) {
+            let _ = fs::write(manifest_path, bytes);
+        }
+    }
+
+    async fn render_to_mp4_run<F>(
+        options: &RenderMotionOptions,
+        output_dir: &Path,
+        db: Db,
+        app: Option<AppHandle>,
+        cancel: Arc<AtomicBool>,
+        progress: F,
+        run_id: &str,
     ) -> AppResult<String>
     where
         F: Fn(f64) + Send + Sync + 'static,
@@ -236,7 +390,7 @@ impl MotionStudioManager {
         fs::create_dir_all(&project_dir)?;
         Self::assert_managed_child(&project_dir, &projects_root)?;
 
-        let run_id = Uuid::new_v4().to_string();
+        let run_id = run_id.to_string();
         let run_dir = project_dir.join("renders").join(&run_id);
         fs::create_dir_all(&run_dir)?;
         Self::assert_managed_child(&run_dir, &project_dir)?;
@@ -573,25 +727,45 @@ impl MotionStudioManager {
             "ultra" => 15,
             _ => 23,
         };
-        let assembly_args = Self::render_video_args(
+        let frame_dimensions = Self::frame_dimensions(&frames_dir)?;
+        let assembly_args = Self::assemble_mp4_args(
             &frames_dir,
             &temporary_video,
             composition.fps,
             crf,
             audio.as_deref(),
+            frame_dimensions,
         );
-        let mut motion_assembly_args = vec![cli.as_os_str().to_owned()];
-        motion_assembly_args.extend(assembly_args.clone());
-        commands.push(Self::command_evidence(&node, &motion_assembly_args));
+        commands.push(Self::command_evidence(&ffmpeg, &assembly_args));
+        let assembly_progress = progress.clone();
+        let app_assembly = app.clone();
+        let project_for_assembly = project_id.to_string();
+        let run_for_assembly = run_id.clone();
         if let Err(error) = Self::run_process(
-            &node,
-            &motion_assembly_args,
-            &runtime_dir,
-            Some(&browser_dir),
+            &ffmpeg,
+            &assembly_args,
+            &run_dir,
+            None,
             Some(ffmpeg.parent().unwrap_or(Path::new("/"))),
             &cancel,
             "assembly",
-            |_| {},
+            move |line| {
+                if let Some(frame) = Self::parse_ffmpeg_progress_frame(line) {
+                    let current = frame.min(frame_total);
+                    let ratio = f64::from(current) / f64::from(frame_total.max(1));
+                    assembly_progress(0.80 + ratio * 0.08);
+                    Self::emit_progress(
+                        &app_assembly,
+                        &project_for_assembly,
+                        &run_for_assembly,
+                        "assembly",
+                        80.0 + ratio * 8.0,
+                        current,
+                        frame_total,
+                        "Montando MP4 H.264 com o FFmpeg gerenciado...",
+                    );
+                }
+            },
         )
         .await
         {
@@ -674,20 +848,16 @@ impl MotionStudioManager {
         let contact_sheet = evidence_dir.join("contact-sheet.png");
         let contact_sheet_frames = evidence_dir.join("contact-sheet-frames");
         Self::write_contact_sheet_samples(&frames_dir, &contact_sheet_frames, frame_total)?;
-        let contact_sheet_args = vec![
-            adapter_cli.as_os_str().to_owned(),
-            "contact-sheet".into(),
-            runtime_dir.as_os_str().to_owned(),
-            contact_sheet_frames.as_os_str().to_owned(),
-            contact_sheet.as_os_str().to_owned(),
-        ];
-        commands.push(Self::command_evidence(&node, &contact_sheet_args));
+        let contact_sheet_count = Self::contact_sheet_sample_indices(frame_total).len() as u32;
+        let contact_sheet_args =
+            Self::contact_sheet_args(&contact_sheet_frames, &contact_sheet, contact_sheet_count);
+        commands.push(Self::command_evidence(&ffmpeg, &contact_sheet_args));
         Self::run_process(
-            &node,
+            &ffmpeg,
             &contact_sheet_args,
-            &runtime_dir,
-            Some(&browser_dir),
-            Some(ffmpeg.parent().unwrap_or(Path::new("/"))),
+            &run_dir,
+            None,
+            None,
             &cancel,
             "contact-sheet",
             |_| {},
@@ -1356,10 +1526,11 @@ impl MotionStudioManager {
                 "MOTION produziu {actual} frames; esperados {expected}."
             )));
         }
-        for frame in [0, expected / 2, expected.saturating_sub(1)] {
+        // The whole grid must exist: a gap would silently shorten the video and desync animations.
+        for frame in 0..expected {
             if !frames_dir.join(format!("{frame:04}.png")).is_file() {
                 return Err(AppError::Creative(format!(
-                    "Frame MOTION {frame} não existe."
+                    "Grade de frames incompleta: o frame {frame} não existe."
                 )));
             }
         }
@@ -1760,5 +1931,454 @@ mod tests {
             vec![0, 1, 2]
         );
         assert!(MotionStudioManager::contact_sheet_sample_indices(0).is_empty());
+    }
+
+    // --- assembly without Python -------------------------------------------------------------
+
+    fn strings(args: &[OsString]) -> Vec<String> {
+        args.iter()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn assemble_args_keep_the_h264_contract_and_use_no_shell_or_python() {
+        let args = strings(&MotionStudioManager::assemble_mp4_args(
+            Path::new("/work/frames"),
+            Path::new("/work/render.mp4"),
+            30,
+            18,
+            None,
+            (640, 360),
+        ));
+        let joined = args.join(" ");
+        for expected in [
+            "-framerate 30",
+            "-start_number 0",
+            "/work/frames/%04d.png",
+            "-vf fps=30",
+            "-c:v libx264",
+            "-crf 18",
+            "-pix_fmt yuv420p",
+            "-an",
+            "-movflags +faststart",
+            "/work/render.mp4",
+        ] {
+            assert!(joined.contains(expected), "missing {expected}: {joined}");
+        }
+        assert!(!joined.contains("aac") && !joined.contains("python") && !joined.contains("&&"));
+
+        let with_audio = strings(&MotionStudioManager::assemble_mp4_args(
+            Path::new("f"),
+            Path::new("o.mp4"),
+            25,
+            23,
+            Some(Path::new("/a/track.m4a")),
+            (641, 361),
+        ))
+        .join(" ");
+        assert!(with_audio.contains("-i /a/track.m4a"));
+        assert!(with_audio.contains("-c:a aac -b:a 192k -shortest"));
+        assert!(
+            with_audio.contains("scale=640:360:flags=lanczos,fps=25"),
+            "odd sizes become even"
+        );
+        assert!(!with_audio.contains(" -an "));
+    }
+
+    #[test]
+    fn contact_sheet_args_tile_the_samples() {
+        let args = strings(&MotionStudioManager::contact_sheet_args(
+            Path::new("s"),
+            Path::new("o.png"),
+            48,
+        ))
+        .join(" ");
+        assert!(args.contains("tile=6x8"), "{args}");
+        assert!(
+            strings(&MotionStudioManager::contact_sheet_args(
+                Path::new("s"),
+                Path::new("o.png"),
+                3
+            ))
+            .join(" ")
+            .contains("tile=3x1")
+        );
+        assert!(
+            strings(&MotionStudioManager::contact_sheet_args(
+                Path::new("s"),
+                Path::new("o.png"),
+                0
+            ))
+            .join(" ")
+            .contains("tile=1x1")
+        );
+    }
+
+    #[test]
+    fn ffmpeg_progress_lines_are_parsed() {
+        assert_eq!(
+            MotionStudioManager::parse_ffmpeg_progress_frame("frame=42"),
+            Some(42)
+        );
+        assert_eq!(
+            MotionStudioManager::parse_ffmpeg_progress_frame(" frame=7 "),
+            Some(7)
+        );
+        assert_eq!(
+            MotionStudioManager::parse_ffmpeg_progress_frame("fps=30.0"),
+            None
+        );
+        assert_eq!(
+            MotionStudioManager::parse_ffmpeg_progress_frame("progress=end"),
+            None
+        );
+    }
+
+    #[test]
+    fn frame_grid_must_be_complete_and_ordered() {
+        let dir = std::env::temp_dir().join(format!("tod_grid_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..5 {
+            fs::write(dir.join(format!("{i:04}.png")), b"x").unwrap();
+        }
+        assert!(MotionStudioManager::verify_frame_set(&dir, 5).is_ok());
+        assert!(
+            MotionStudioManager::verify_frame_set(&dir, 6).is_err(),
+            "count mismatch"
+        );
+        fs::remove_file(dir.join("0002.png")).unwrap();
+        fs::write(dir.join("0009.png"), b"x").unwrap();
+        let error = MotionStudioManager::verify_frame_set(&dir, 5)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("frame 2"),
+            "a gap hidden by an extra file is caught: {error}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Real FFmpeg/ffprobe (managed pair or any usable one); skipped when none is available.
+    async fn real_media_tools() -> Option<(PathBuf, PathBuf)> {
+        crate::engines::ffmpeg_manager::usable_pair().await
+    }
+
+    async fn make_frames(ffmpeg: &Path, dir: &Path, size: &str, count: u32) {
+        fs::create_dir_all(dir).unwrap();
+        let output = Command::new(ffmpeg)
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+            .arg(format!("testsrc=size={size}:rate=25:duration=10"))
+            .args(["-frames:v", &count.to_string(), "-start_number", "0"])
+            .arg(dir.join("%04d.png"))
+            .output()
+            .await
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    async fn probe(ffprobe: &Path, video: &Path) -> serde_json::Value {
+        let output = Command::new(ffprobe)
+            .args(["-v", "error", "-count_frames", "-select_streams", "v:0", "-show_entries",
+                   "stream=codec_name,pix_fmt,width,height,r_frame_rate,nb_read_frames:format=duration", "-of", "json"])
+            .arg(video)
+            .output()
+            .await
+            .unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    #[tokio::test]
+    async fn real_assembly_produces_a_valid_mp4_with_exact_frames_fps_and_even_size_in_unicode_paths()
+     {
+        let Some((ffmpeg, ffprobe)) = real_media_tools().await else {
+            eprintln!("no usable ffmpeg: skipping");
+            return;
+        };
+        let root = std::env::temp_dir()
+            .join(format!("tod_asm_{}", Uuid::new_v4().simple()))
+            .join("pasta com espaço ñ 日本");
+        for (size, expected) in [("320x180", (320, 180)), ("321x181", (320, 180))] {
+            let frames = root.join(format!("frames-{size}"));
+            make_frames(&ffmpeg, &frames, size, 25).await;
+            let dims = MotionStudioManager::frame_dimensions(&frames).unwrap();
+            assert_eq!(format!("{}x{}", dims.0, dims.1), size);
+            let out = root.join(format!("saída-{size}.mp4"));
+            let args = MotionStudioManager::assemble_mp4_args(&frames, &out, 25, 23, None, dims);
+            let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+            let seen_cb = seen.clone();
+            let result = MotionStudioManager::run_process(
+                &ffmpeg,
+                &args,
+                &root,
+                None,
+                ffmpeg.parent(),
+                &Arc::new(AtomicBool::new(false)),
+                "assembly",
+                move |line| {
+                    if let Some(f) = MotionStudioManager::parse_ffmpeg_progress_frame(line) {
+                        seen_cb.lock().push(f);
+                    }
+                },
+            )
+            .await;
+            result.expect("assembly");
+            let data = probe(&ffprobe, &out).await;
+            let stream = &data["streams"][0];
+            assert_eq!(stream["codec_name"], "h264");
+            assert_eq!(stream["pix_fmt"], "yuv420p");
+            assert_eq!(stream["r_frame_rate"], "25/1");
+            assert_eq!(stream["nb_read_frames"], "25");
+            assert_eq!(
+                (
+                    stream["width"].as_u64().unwrap() as u32,
+                    stream["height"].as_u64().unwrap() as u32
+                ),
+                expected
+            );
+            let duration: f64 = data["format"]["duration"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            assert!((duration - 1.0).abs() < 0.05, "{duration}");
+            assert_eq!(
+                seen.lock().last().copied(),
+                Some(25),
+                "progress reaches the last frame"
+            );
+        }
+        let _ = fs::remove_dir_all(root.parent().unwrap());
+    }
+
+    #[tokio::test]
+    async fn assembly_failures_are_reported_and_leave_no_output() {
+        let Some((ffmpeg, _)) = real_media_tools().await else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("tod_asm_fail_{}", Uuid::new_v4().simple()));
+        fs::create_dir_all(&root).unwrap();
+        // No frames at all.
+        let out = root.join("never.mp4");
+        let args = MotionStudioManager::assemble_mp4_args(
+            &root.join("missing"),
+            &out,
+            25,
+            23,
+            None,
+            (320, 180),
+        );
+        let error = MotionStudioManager::run_process(
+            &ffmpeg,
+            &args,
+            &root,
+            None,
+            None,
+            &Arc::new(AtomicBool::new(false)),
+            "assembly",
+            |_| {},
+        )
+        .await
+        .unwrap_err();
+        assert!(!matches!(error, AppError::Canceled), "{error}");
+        assert!(
+            !out.exists() || fs::metadata(&out).unwrap().len() == 0,
+            "no valid output may remain"
+        );
+        // Unreadable "audio" track: the encode fails instead of producing a silent half-result.
+        let frames = root.join("frames");
+        make_frames(&ffmpeg, &frames, "64x64", 5).await;
+        let bad_audio = root.join("audio.m4a");
+        fs::write(&bad_audio, b"not audio").unwrap();
+        let out2 = root.join("bad-audio.mp4");
+        let args = MotionStudioManager::assemble_mp4_args(
+            &frames,
+            &out2,
+            25,
+            23,
+            Some(&bad_audio),
+            (64, 64),
+        );
+        assert!(
+            MotionStudioManager::run_process(
+                &ffmpeg,
+                &args,
+                &root,
+                None,
+                None,
+                &Arc::new(AtomicBool::new(false)),
+                "assembly",
+                |_| {}
+            )
+            .await
+            .is_err()
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn cancelling_an_assembly_stops_ffmpeg_and_leaves_no_child_behind() {
+        let Some((ffmpeg, _)) = real_media_tools().await else {
+            return;
+        };
+        let marker = format!("{}x{}", 301 + (std::process::id() % 50), 203);
+        let args: Vec<OsString> = ["-v", "error", "-f", "lavfi", "-i"]
+            .iter()
+            .map(OsString::from)
+            .chain([
+                OsString::from(format!("testsrc=size={marker}:rate=30:duration=3600")),
+                "-f".into(),
+                "null".into(),
+                "-".into(),
+            ])
+            .collect();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        let started = std::time::Instant::now();
+        let result = MotionStudioManager::run_process(
+            &ffmpeg,
+            &args,
+            Path::new("/"),
+            None,
+            None,
+            &cancel,
+            "assembly",
+            |_| {},
+        )
+        .await;
+        assert!(matches!(result, Err(AppError::Canceled)), "{result:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let alive = fs::read_dir("/proc")
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                fs::read(entry.path().join("cmdline"))
+                    .map(|bytes| String::from_utf8_lossy(&bytes).contains(&marker))
+                    .unwrap_or(false)
+            });
+        assert!(!alive, "ffmpeg must not survive the cancellation");
+    }
+
+    #[tokio::test]
+    async fn real_contact_sheet_is_a_png_grid_made_by_ffmpeg() {
+        let Some((ffmpeg, _)) = real_media_tools().await else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("tod_cs_{}", Uuid::new_v4().simple()));
+        let samples = root.join("amostras");
+        make_frames(&ffmpeg, &samples, "160x90", 7).await;
+        let out = root.join("contact-sheet.png");
+        let args = MotionStudioManager::contact_sheet_args(&samples, &out, 7);
+        MotionStudioManager::run_process(
+            &ffmpeg,
+            &args,
+            &root,
+            None,
+            None,
+            &Arc::new(AtomicBool::new(false)),
+            "contact-sheet",
+            |_| {},
+        )
+        .await
+        .expect("contact sheet");
+        let (w, h) = image::image_dimensions(&out).unwrap();
+        assert!(
+            w > 6 * 320 && h > 2 * 180,
+            "{w}x{h}: 6 columns, 2 rows of 320px thumbs"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn assembly_with_audio_produces_h264_plus_aac_trimmed_to_the_video() {
+        let Some((ffmpeg, ffprobe)) = real_media_tools().await else {
+            return;
+        };
+        let root = std::env::temp_dir().join(format!("tod_audio_{}", Uuid::new_v4().simple()));
+        let frames = root.join("frames");
+        make_frames(&ffmpeg, &frames, "160x90", 25).await;
+        let audio = root.join("faixa.m4a");
+        let made = Command::new(&ffmpeg)
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=440:duration=5",
+                "-c:a",
+                "aac",
+            ])
+            .arg(&audio)
+            .output()
+            .await
+            .unwrap();
+        assert!(made.status.success());
+        let out = root.join("com-áudio.mp4");
+        let args =
+            MotionStudioManager::assemble_mp4_args(&frames, &out, 25, 23, Some(&audio), (160, 90));
+        MotionStudioManager::run_process(
+            &ffmpeg,
+            &args,
+            &root,
+            None,
+            None,
+            &Arc::new(AtomicBool::new(false)),
+            "assembly",
+            |_| {},
+        )
+        .await
+        .expect("assembly with audio");
+        let streams = Command::new(&ffprobe)
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "stream=codec_type,codec_name:format=duration",
+                "-of",
+                "json",
+            ])
+            .arg(&out)
+            .output()
+            .await
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&streams.stdout).unwrap();
+        let kinds: Vec<String> = data["streams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                format!(
+                    "{}:{}",
+                    s["codec_type"].as_str().unwrap(),
+                    s["codec_name"].as_str().unwrap()
+                )
+            })
+            .collect();
+        assert!(
+            kinds.contains(&"video:h264".to_string()) && kinds.contains(&"audio:aac".to_string()),
+            "{kinds:?}"
+        );
+        let duration: f64 = data["format"]["duration"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!(
+            (duration - 1.0).abs() < 0.15,
+            "-shortest trims the 5 s track to the 1 s video: {duration}"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }
