@@ -56,6 +56,14 @@ export const isTauri = (): boolean => {
  */
 const isTestRuntime = (): boolean => import.meta.env.MODE === 'test';
 
+export class DesktopRequiredError extends Error {
+  readonly code = 'DESKTOP_REQUIRED';
+  constructor(feature: string) {
+    super(`${feature} só está disponível no aplicativo desktop ToolsOnDesk.`);
+    this.name = 'DesktopRequiredError';
+  }
+}
+
 export function mockGuard(feature: string): void {
   if (!isTestRuntime()) throw new DesktopRequiredError(feature);
 }

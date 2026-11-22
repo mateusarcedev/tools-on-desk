@@ -258,7 +258,6 @@ export const SetupCenterModal: React.FC<SetupCenterModalProps> = ({
 
   const mediaReady = ffmpegInfo?.status === 'ready' && ffprobeInfo?.status === 'ready';
   const downloadReady = ytdlpInfo?.status === 'ready';
-  const allReady = mediaReady && downloadReady;
 
   return (
     <div
