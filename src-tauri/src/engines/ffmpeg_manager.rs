@@ -404,7 +404,7 @@ pub async fn install_from_archives(
         }
     }
     for (archive, artifact) in archives.iter().zip(platform.artifacts) {
-        let actual = crate::engines::motion_node::sha256_of_file(archive)?;
+        let actual = crate::engines::managed_archive::sha256_of_file(archive)?;
         if !actual.eq_ignore_ascii_case(artifact.sha256) {
             return Err(AppError::Dependency(
                 "Um arquivo do FFmpeg baixado está corrompido ou foi alterado (verificação SHA-256 falhou). Nada foi instalado; tente novamente.".into(),

@@ -13,6 +13,14 @@ use std::time::{Duration, SystemTime};
 
 pub const MAX_ENTRIES: usize = 60_000;
 
+pub fn sha256_of_file(path: &Path) -> AppResult<String> {
+    use sha2::{Digest, Sha256};
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    std::io::copy(&mut file, &mut hasher)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchiveFormat {
     TarGz,

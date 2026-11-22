@@ -1,6 +1,5 @@
 use crate::domain::{DependencyInfo, FirstRunStatus, SystemDiagnostics};
 use crate::engines::DependencyManager;
-use crate::engines::motion_readiness::{self, MotionReadiness, RenderProbe};
 use crate::storage::Db;
 use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -40,17 +39,6 @@ pub fn cancel_dependency_install(name: String) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub async fn get_motion_readiness() -> Result<MotionReadiness, String> {
-    Ok(motion_readiness::check_motion_readiness().await)
-}
-
-/// Real render-capability probe (launches Chromium, encodes a tiny H.264 video).
-#[tauri::command]
-pub async fn probe_motion_render() -> Result<RenderProbe, String> {
-    Ok(motion_readiness::probe_render_capability().await)
-}
-
-#[tauri::command]
 pub async fn get_system_diagnostics(db: State<'_, Db>) -> Result<SystemDiagnostics, String> {
     Ok(DependencyManager::get_system_diagnostics(Some(&db)).await)
 }
@@ -74,9 +62,6 @@ pub async fn install_dependency(
         "yt-dlp" => DependencyManager::install_or_update_ytdlp(Some(&app), cancel, Some(&db))
             .await
             .map_err(|e| e.to_string()),
-        "motion-studio" => DependencyManager::install_motion_studio(Some(&app), cancel)
-            .await
-            .map_err(|e| e.to_string()),
         _ => Err(format!(
             "Dependência desconhecida para instalação: {}",
             name
@@ -98,9 +83,6 @@ pub async fn update_dependency(
             .await
             .map_err(|e| e.to_string()),
         "ffmpeg" | "ffprobe" => DependencyManager::install_ffmpeg(Some(&app), cancel, Some(&db))
-            .await
-            .map_err(|e| e.to_string()),
-        "motion-studio" => DependencyManager::install_motion_studio(Some(&app), cancel)
             .await
             .map_err(|e| e.to_string()),
         _ => Err(format!("Atualização não suportada para: {}", name)),
@@ -137,7 +119,6 @@ pub async fn verify_dependency(name: String, db: State<'_, Db>) -> Result<Depend
         )
         .await),
         "libreoffice" => Ok(DependencyManager::inspect_libreoffice(Some(&db)).await),
-        "motion-studio" => Ok(DependencyManager::inspect_motion_studio().await),
         _ => Err(format!("Dependência desconhecida: {}", name)),
     }
 }

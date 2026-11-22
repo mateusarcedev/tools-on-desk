@@ -1,12 +1,12 @@
 use crate::domain::{
     AudioConvertOptions, AudioTrimOptions, DownloadOptions, ErrorLogEntry, HistoryEntry,
     ImageConvertOptions, ImagesToPdfOptions, PdfCompressOptions, PdfMergeOptions,
-    PdfOrganizeOptions, PdfSplitOptions, PdfToDocxOptions, PosterOptions, RenderMotionOptions,
+    PdfOrganizeOptions, PdfSplitOptions, PdfToDocxOptions, PosterOptions,
     Task, TaskStatus, VideoCompressOptions, VideoConvertOptions, VideoExtractAudioOptions,
     VideoExtractFrameOptions, VideoTrimOptions, WordToPdfOptions,
 };
 use crate::engines::{
-    AudioEngine, DocumentEngine, DownloadEngine, ImageEngine, MotionStudioManager, PosterEngine,
+    AudioEngine, DocumentEngine, DownloadEngine, ImageEngine, PosterEngine,
     VideoEngine,
 };
 use crate::error::{AppError, AppResult};
@@ -39,7 +39,6 @@ pub enum TaskJob {
     PdfCompress(PdfCompressOptions),
     WordToPdf(WordToPdfOptions),
     PdfToDocx(PdfToDocxOptions),
-    MotionRender(RenderMotionOptions),
 }
 
 #[derive(Clone)]
@@ -260,25 +259,6 @@ impl TaskManager {
                                 .map_err(|e| AppError::Internal(e.to_string()))
                                 .and_then(|r| r)
                             }
-                        }
-                        TaskJob::MotionRender(opts) => {
-                            let output_dir = task
-                                .target_path
-                                .as_deref()
-                                .map(std::path::PathBuf::from)
-                                .unwrap_or_else(|| {
-                                    crate::platform::PathManager::projects_dir()
-                                        .join("motion-exports")
-                                });
-                            MotionStudioManager::render_to_mp4(
-                                &opts,
-                                &output_dir,
-                                db.clone(),
-                                app.clone(),
-                                cancel_check.clone(),
-                                progress_cb,
-                            )
-                            .await
                         }
                     };
 
@@ -585,13 +565,6 @@ impl TaskManager {
                             "Operação de documento não suportada para repetição".into(),
                         ));
                     }
-                }
-                "creative_motion" => {
-                    let opts: RenderMotionOptions =
-                        serde_json::from_str(&options_json).map_err(|e| {
-                            AppError::InvalidInput(format!("Opções MOTION inválidas: {e}"))
-                        })?;
-                    TaskJob::MotionRender(opts)
                 }
                 _ => {
                     return Err(AppError::InvalidInput(

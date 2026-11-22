@@ -30,15 +30,6 @@ pub enum AppError {
     #[error("Operação cancelada pelo usuário")]
     Canceled,
 
-    #[error("Erro no provedor NVIDIA AI: {0}")]
-    Nvidia(String),
-
-    #[error("Erro no Creative Studio: {0}")]
-    Creative(String),
-
-    #[error("Erro no motor OpenCode: {0}")]
-    OpenCode(String),
-
     #[error("Erro de segurança ou cofre de credenciais: {0}")]
     Security(String),
 
@@ -99,30 +90,6 @@ impl AppError {
                 }
             }
             AppError::Canceled => "OPERATION_CANCELED",
-            AppError::Nvidia(msg) => {
-                if msg.contains("401") || msg.contains("unauthorized") || msg.contains("inválid") {
-                    "NVIDIA_INVALID_KEY"
-                } else if msg.contains("429") || msg.contains("rate limit") {
-                    "NVIDIA_RATE_LIMIT"
-                } else if msg.contains("402") || msg.contains("quota") || msg.contains("crédito") {
-                    "NVIDIA_QUOTA_EXCEEDED"
-                } else if msg.contains("404")
-                    || msg.contains("não disponível")
-                    || msg.contains("indisponível")
-                {
-                    "NVIDIA_MODEL_UNAVAILABLE"
-                } else {
-                    "NVIDIA_API_ERROR"
-                }
-            }
-            AppError::Creative(_) => "CREATIVE_STUDIO_ERROR",
-            AppError::OpenCode(msg) => {
-                if msg.contains("não encontrado") || msg.contains("not found") {
-                    "OPENCODE_NOT_FOUND"
-                } else {
-                    "OPENCODE_EXEC_FAILED"
-                }
-            }
             AppError::Security(_) => "CREDENTIAL_SECURITY_ERROR",
             AppError::Internal(_) => "INTERNAL_ERROR",
         }
@@ -143,9 +110,6 @@ impl AppError {
                 format!("Não foi possível acessar a área de transferência: {}", e)
             }
             AppError::Image(e) => format!("Falha ao processar imagem: {}", e),
-            AppError::Nvidia(e) => format!("Falha na integração com NVIDIA AI: {}", e),
-            AppError::Creative(e) => format!("Creative Studio: {}", e),
-            AppError::OpenCode(e) => format!("Motor OpenCode: {}", e),
             AppError::Security(e) => format!("Segurança de credenciais: {}", e),
             AppError::Internal(e) => format!("Ocorreu um erro interno: {}", e),
         }

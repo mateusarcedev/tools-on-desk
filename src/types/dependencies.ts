@@ -62,26 +62,3 @@ export interface FirstRunStatus {
   dismissed: boolean;
   allEssentialReady: boolean;
 }
-
-export type ReadinessStatus = 'ready' | 'missing' | 'incompatible' | 'blocked' | 'unsupported';
-
-export interface ReadinessComponent {
-  id: string;
-  name: string;
-  status: ReadinessStatus;
-  detail: string;
-  action?: string;
-}
-
-export interface RenderProbe {
-  passed: boolean;
-  message: string;
-  browser?: string;
-}
-
-export interface MotionReadiness {
-  platform: string;
-  ready: boolean;
-  components: ReadinessComponent[];
-  renderProbe?: RenderProbe;
-}
