@@ -267,6 +267,17 @@ export interface MotionAudioTrack {
   loop_audio: boolean;
 }
 
+/** Exporter page for a composition, built by the real adapter + MOTION Core (see `motion_preview_html`). */
+export interface MotionPreview {
+  html: string;
+  width: number;
+  height: number;
+  fps: number;
+  durationSec: number;
+  components: string[];
+  diagnostics: { layer_id?: string; code?: string; message?: string }[];
+}
+
 export interface RenderMotionOptions {
   project_id?: string;
   composition_json: string;

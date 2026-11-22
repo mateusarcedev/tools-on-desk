@@ -13,6 +13,7 @@ import { isTauri, TauriService } from '../../../services/tauri';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
 import { MotionPlayer } from './MotionPlayer';
+import { classifyMotionError } from '../../../services/motionPreviewErrors';
 import { BriefingAssistant } from '../../creative/generative/BriefingAssistant';
 import { StoryboardApprover, StoryboardScene } from '../../creative/generative/StoryboardApprover';
 
@@ -391,7 +392,12 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
       });
       setState((previous) => ({ ...previous, renderTaskId: taskId, renderStatus: 'queued' }));
     } catch (err: any) {
-      setState((previous) => ({ ...previous, renderStatus: 'failed', renderPhase: err?.message || String(err) }));
+      const issue = classifyMotionError(err, 'export');
+      setState((previous) => ({
+        ...previous,
+        renderStatus: 'failed',
+        renderPhase: `${issue.title}: ${issue.message}${issue.hint ? ` ${issue.hint}` : ''}`,
+      }));
     }
   };
 

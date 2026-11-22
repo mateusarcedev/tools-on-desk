@@ -38,6 +38,7 @@ import {
   FirstRunStatus,
   SystemDiagnostics,
 } from '../types/dependencies';
+import { DesktopRequiredError } from './motionPreviewErrors';
 import {
   CreateProjectPayload,
   CreativeAsset,
@@ -61,6 +62,7 @@ import {
   NvidiaVideoGenResult,
   OpenCodeStatus,
   RenderMotionOptions,
+  MotionPreview,
   MotionBriefing,
   MotionDirectorPlan,
   MotionRenderCompletedEvent,
@@ -77,6 +79,18 @@ export interface SystemInfo {
 export const isTauri = (): boolean => {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 };
+
+/**
+ * Stand-in results (fake task ids, fake generated files, fake agent replies) exist only so unit
+ * tests can run without a backend. Outside the test runner any call that would fake a successful
+ * operation fails explicitly instead, so the interface can never show a real-looking result that
+ * no real engine produced.
+ */
+const isTestRuntime = (): boolean => import.meta.env.MODE === 'test';
+
+export function mockGuard(feature: string): void {
+  if (!isTestRuntime()) throw new DesktopRequiredError(feature);
+}
 
 export const TauriService = {
   async getTasks(): Promise<Task[]> {
@@ -125,17 +139,17 @@ export const TauriService = {
   },
 
   async startPosterTask(options: any): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startPosterTask'); return 'mock-task-id'; }
     return await invoke<string>('start_poster_task', { options });
   },
 
   async startImageConversionTask(options: ImageConvertOptions): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startImageConversionTask'); return 'mock-task-id'; }
     return await invoke<string>('start_image_conversion_task', { options });
   },
 
   async startImagesToPdfTask(options: ImagesToPdfOptions): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startImagesToPdfTask'); return 'mock-task-id'; }
     return await invoke<string>('start_images_to_pdf_task', { options });
   },
 
@@ -163,38 +177,38 @@ export const TauriService = {
   },
 
   async startAudioConvert(options: AudioConvertOptions): Promise<string> {
-    if (!isTauri()) return 'mock-audio-task-id';
+    if (!isTauri()) { mockGuard('startAudioConvert'); return 'mock-audio-task-id'; }
     return await invoke<string>('start_audio_convert', { options });
   },
 
   async startAudioTrim(options: AudioTrimOptions): Promise<string> {
-    if (!isTauri()) return 'mock-audio-trim-id';
+    if (!isTauri()) { mockGuard('startAudioTrim'); return 'mock-audio-trim-id'; }
     return await invoke<string>('start_audio_trim', { options });
   },
 
   // --- VIDEO COMMANDS ---
   async startVideoConvert(options: VideoConvertOptions): Promise<string> {
-    if (!isTauri()) return 'mock-video-convert-id';
+    if (!isTauri()) { mockGuard('startVideoConvert'); return 'mock-video-convert-id'; }
     return await invoke<string>('start_video_convert', { options });
   },
 
   async startVideoCompress(options: VideoCompressOptions): Promise<string> {
-    if (!isTauri()) return 'mock-video-compress-id';
+    if (!isTauri()) { mockGuard('startVideoCompress'); return 'mock-video-compress-id'; }
     return await invoke<string>('start_video_compress', { options });
   },
 
   async startVideoTrim(options: VideoTrimOptions): Promise<string> {
-    if (!isTauri()) return 'mock-video-trim-id';
+    if (!isTauri()) { mockGuard('startVideoTrim'); return 'mock-video-trim-id'; }
     return await invoke<string>('start_video_trim', { options });
   },
 
   async startVideoExtractAudio(options: VideoExtractAudioOptions): Promise<string> {
-    if (!isTauri()) return 'mock-video-extract-audio-id';
+    if (!isTauri()) { mockGuard('startVideoExtractAudio'); return 'mock-video-extract-audio-id'; }
     return await invoke<string>('start_video_extract_audio', { options });
   },
 
   async startVideoExtractFrame(options: VideoExtractFrameOptions): Promise<string> {
-    if (!isTauri()) return 'mock-video-extract-frame-id';
+    if (!isTauri()) { mockGuard('startVideoExtractFrame'); return 'mock-video-extract-frame-id'; }
     return await invoke<string>('start_video_extract_frame', { options });
   },
 
@@ -231,7 +245,7 @@ export const TauriService = {
   },
 
   async startDownload(options: DownloadOptions): Promise<string> {
-    if (!isTauri()) return 'mock-download-id';
+    if (!isTauri()) { mockGuard('startDownload'); return 'mock-download-id'; }
     return await invoke<string>('start_download', { options });
   },
 
@@ -475,32 +489,32 @@ export const TauriService = {
   },
 
   async startPdfMerge(options: PdfMergeOptions): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startPdfMerge'); return 'mock-task-id'; }
     return await invoke<string>('start_pdf_merge', { options });
   },
 
   async startPdfSplit(options: PdfSplitOptions): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startPdfSplit'); return 'mock-task-id'; }
     return await invoke<string>('start_pdf_split', { options });
   },
 
   async startPdfOrganize(options: PdfOrganizeOptions): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startPdfOrganize'); return 'mock-task-id'; }
     return await invoke<string>('start_pdf_organize', { options });
   },
 
   async startPdfCompress(options: PdfCompressOptions): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startPdfCompress'); return 'mock-task-id'; }
     return await invoke<string>('start_pdf_compress', { options });
   },
 
   async startWordToPdf(options: WordToPdfOptions): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startWordToPdf'); return 'mock-task-id'; }
     return await invoke<string>('start_word_to_pdf', { options });
   },
 
   async startPdfToDocx(options: PdfToDocxOptions): Promise<string> {
-    if (!isTauri()) return 'mock-task-id';
+    if (!isTauri()) { mockGuard('startPdfToDocx'); return 'mock-task-id'; }
     return await invoke<string>('start_pdf_to_docx', { options });
   },
 
@@ -543,7 +557,7 @@ export const TauriService = {
   },
 
   async logFrontendError(payload: CreateErrorLogPayload): Promise<string> {
-    if (!isTauri()) return 'mock-error-id';
+    if (!isTauri()) { mockGuard('logFrontendError'); return 'mock-error-id'; }
     return await invoke<string>('log_frontend_error', { payload });
   },
 
@@ -824,6 +838,7 @@ export const TauriService = {
 
   async generateAiImage(options: NvidiaImageGenOptions): Promise<NvidiaImageGenResult> {
     if (!isTauri()) {
+      mockGuard('generateAiImage');
       return {
         image_paths: ['/mock/path/generated_image.png'],
         prompt: options.prompt,
@@ -837,6 +852,7 @@ export const TauriService = {
 
   async generateAiVideo(options: NvidiaVideoGenOptions): Promise<NvidiaVideoGenResult> {
     if (!isTauri()) {
+      mockGuard('generateAiVideo');
       return {
         video_path: '/mock/path/generated_video.mp4',
         duration_sec: options.duration_sec,
@@ -893,6 +909,7 @@ export const TauriService = {
 
   async createCreativeProject(payload: CreateProjectPayload): Promise<CreativeProject> {
     if (!isTauri()) {
+      mockGuard('createCreativeProject');
       return {
         ...payload,
         id: 'mock-' + Date.now(),
@@ -958,6 +975,15 @@ export const TauriService = {
     await invoke('delete_creative_asset', { id });
   },
 
+  /**
+   * Preview page = the exact HTML the exporter renders. Desktop only: there is deliberately no
+   * browser stand-in, so the player falls back to an honest, labelled approximation instead.
+   */
+  async getMotionPreview(options: RenderMotionOptions): Promise<MotionPreview> {
+    if (!isTauri()) throw new DesktopRequiredError('A prévia fiel do MOTION Core');
+    return await invoke<MotionPreview>('motion_preview_html', { options });
+  },
+
   async renderMotionProject(options: RenderMotionOptions): Promise<string> {
     if (!isTauri()) throw new Error('Renderização MOTION requer o motor local do ToolsOnDesk.');
     return await invoke<string>('render_motion_project', { options });
@@ -974,7 +1000,7 @@ export const TauriService = {
   },
 
   async exportRemotionProject(compositionJson: string): Promise<string> {
-    if (!isTauri()) return '// Mock Remotion Export';
+    if (!isTauri()) { mockGuard('exportRemotionProject'); return '// Mock Remotion Export'; }
     return await invoke<string>('export_remotion_project', { compositionJson });
   },
 
@@ -1059,6 +1085,7 @@ export const TauriService = {
 
   async executeAgentPrompt(agentId: string, prompt: string, model?: string): Promise<string> {
     if (!isTauri()) {
+      mockGuard('executeAgentPrompt');
       return `[Mock resposta de ${agentId}]: Processamento concluído com sucesso.`;
     }
     return await invoke<string>('execute_agent_prompt', { agentId, prompt, model });
@@ -1234,6 +1261,7 @@ export const TauriService = {
     sceneIndex?: number
   ): Promise<string> {
     if (!isTauri()) {
+      mockGuard('addAssetToMotionComposition');
       return 'layer-mock-' + Date.now();
     }
     return await invoke<string>('add_asset_to_motion_composition', {

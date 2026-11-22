@@ -2,6 +2,7 @@
 // Shared 60 FPS deterministic canvas drawing engine for preview and export parity
 
 import { MotionComposition, MotionLayer } from '../types/creative';
+import { classifyComponentType } from './motionComponents';
 
 // Easing functions
 export function calculateEasing(t: number, easing?: string): number {
@@ -32,21 +33,6 @@ export function calculateEasing(t: number, easing?: string): number {
 
 // Global image cache for canvas rendering (browser & headless)
 const imageCache: Map<string, HTMLImageElement> = new Map();
-const supportedComponents = new Set([
-  'animatedtext',
-  'animatedgrid',
-  'animatedarray',
-  'animatedchart',
-  'progresscounter',
-  'animatedbar',
-  'diagramnode',
-  'animatedconnector',
-  'featurecard',
-  'screenshotshowcase',
-  'logoreveal',
-  'shapereveal',
-  'comparisonchart',
-]);
 const supportedLayerTypes = new Set(['text', 'shape', 'badge', 'circle', 'gradient', 'image', 'screenshot', 'svg']);
 
 export function preloadImage(src: string, dataUri?: string): Promise<HTMLImageElement> {
@@ -922,13 +908,58 @@ function renderComparisonChart(
 }
 
 // Master frame renderer function
+export interface CanvasDiagnostic {
+  layerId: string;
+  layerName: string;
+  componentType: string;
+  /** `core`: real MOTION Core component the canvas cannot reproduce; `unknown`: id not in any catalog. */
+  kind: 'core' | 'unknown';
+  message: string;
+}
+
+/**
+ * The canvas never imitates a MOTION Core component: it draws a clearly labelled marker so nobody
+ * mistakes it for the exported result. The exact picture comes from the engine preview/export.
+ */
+function drawComponentMarker(
+  ctx: CanvasRenderingContext2D,
+  kind: 'core' | 'unknown',
+  componentType: string,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+) {
+  ctx.save();
+  ctx.fillStyle = 'rgba(20, 26, 28, 0.9)';
+  ctx.fillRect(x, y, width, height);
+  ctx.strokeStyle = kind === 'core' ? '#15F5BA' : '#F59E0B';
+  ctx.lineWidth = 2;
+  if (typeof ctx.setLineDash === 'function') ctx.setLineDash([8, 6]);
+  if (typeof ctx.strokeRect === 'function') ctx.strokeRect(x, y, width, height);
+  ctx.fillStyle = '#F3F4F6';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const title = kind === 'core' ? `MOTION Core · ${componentType}` : `Componente desconhecido · ${componentType}`;
+  const note = kind === 'core'
+    ? 'Prévia exata indisponível aqui; aparece no Motion Studio e na exportação.'
+    : 'Não existe no catálogo; não será renderizado como esperado.';
+  const size = Math.max(12, Math.min(28, height * 0.12));
+  ctx.font = `600 ${size}px Geist, sans-serif`;
+  ctx.fillText(title, x + width / 2, y + height / 2 - size * 0.7, width - 16);
+  ctx.font = `400 ${Math.max(10, size * 0.62)}px Geist, sans-serif`;
+  ctx.fillText(note, x + width / 2, y + height / 2 + size * 0.7, width - 16);
+  ctx.restore();
+}
+
 export function renderMotionCanvasFrame(
   ctx: CanvasRenderingContext2D,
   composition: MotionComposition,
   timeSec: number,
   viewportW?: number,
   viewportH?: number
-) {
+): CanvasDiagnostic[] {
+  const diagnostics: CanvasDiagnostic[] = [];
   const w = viewportW || composition.width || 1080;
   const h = viewportH || composition.height || 1080;
 
@@ -1026,8 +1057,21 @@ export function renderMotionCanvasFrame(
       const compType = (layer.component_type || '').toLowerCase();
       const nameLower = (layer.name || '').toLowerCase();
 
-      if (compType && !supportedComponents.has(compType)) {
-        throw new Error(`Unsupported motion component "${layer.component_type}" on layer "${layer.name || layer.id}"`);
+      const componentKind = classifyComponentType(layer.component_type);
+      if (componentKind === 'core' || componentKind === 'unknown') {
+        const id = String(layer.component_type).trim();
+        drawComponentMarker(ctx, componentKind, id, lx, ly, lw, lh);
+        diagnostics.push({
+          layerId: layer.id,
+          layerName: layer.name || layer.id,
+          componentType: id,
+          kind: componentKind,
+          message: componentKind === 'core'
+            ? `O componente MOTION Core "${id}" não tem prévia no canvas.`
+            : `O componente "${id}" não existe no catálogo do MOTION Core nem entre os legados.`,
+        });
+        ctx.restore();
+        continue;
       }
 
       const isComp = (target: string) =>
@@ -1159,4 +1203,5 @@ export function renderMotionCanvasFrame(
       ctx.restore();
     }
   }
+  return diagnostics;
 }

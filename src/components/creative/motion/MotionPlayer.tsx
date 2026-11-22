@@ -1,8 +1,15 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { MotionComposition } from '../../../types/creative';
+import { MotionComposition, MotionPreview } from '../../../types/creative';
 import { Button } from '../../common/Button';
 import { Icon } from '../../common/Icon';
-import { renderMotionCanvasFrame } from '../../../services/motionCanvasRenderer';
+import { CanvasDiagnostic, renderMotionCanvasFrame } from '../../../services/motionCanvasRenderer';
+import { TauriService } from '../../../services/tauri';
+import {
+  DesktopRequiredError,
+  MotionIssue,
+  classifyMotionError,
+  issueFromDesktopRequired,
+} from '../../../services/motionPreviewErrors';
 import { convertFileSrc } from '@tauri-apps/api/core';
 
 interface MotionPlayerProps {
@@ -22,6 +29,18 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
   const [currentTime, setCurrentTime] = useState<number>(0);
   const [renderError, setRenderError] = useState<string | null>(null);
+
+  // Engine preview: the exact page the exporter renders, seeked by timeline time (stateless).
+  type EngineState =
+    | { status: 'idle' | 'loading' }
+    | { status: 'ready'; preview: MotionPreview }
+    | { status: 'failed'; issue: MotionIssue };
+  const [engine, setEngine] = useState<EngineState>({ status: 'idle' });
+  const [engineReady, setEngineReady] = useState(false);
+  const [canvasDiagnostics, setCanvasDiagnostics] = useState<CanvasDiagnostic[]>([]);
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const [stageWidth, setStageWidth] = useState(0);
 
   const duration = composition.duration_sec || 5.0;
   const isLoop = true;
@@ -43,7 +62,11 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
       if (!ctx) return;
 
       try {
-        renderMotionCanvasFrame(ctx, composition, timeSec, canvas.width, canvas.height);
+        const diagnostics = renderMotionCanvasFrame(ctx, composition, timeSec, canvas.width, canvas.height);
+        setCanvasDiagnostics((previous) => {
+          const key = (items: CanvasDiagnostic[]) => items.map((d) => `${d.layerId}:${d.kind}:${d.componentType}`).join('|');
+          return key(previous) === key(diagnostics) ? previous : diagnostics;
+        });
         setRenderError(null);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
@@ -97,9 +120,103 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
     };
   }, [isPlaying, tick]);
 
+  const engineActive = engine.status === 'ready' && engineReady && !renderedVideoPath;
+
+  // Build the exact exporter page whenever the composition changes (debounced, newest wins).
   useEffect(() => {
-    renderFrame(currentTime);
-  }, [currentTime, renderFrame]);
+    if (renderedVideoPath) return;
+    let cancelled = false;
+    setEngineReady(false);
+    setEngine({ status: 'loading' });
+    const timer = setTimeout(async () => {
+      try {
+        const preview = await TauriService.getMotionPreview({
+          composition_json: JSON.stringify(composition),
+          output_filename: 'preview.mp4',
+          format: 'mp4',
+          quality: 'standard',
+        });
+        if (!cancelled) setEngine({ status: 'ready', preview });
+      } catch (error) {
+        if (cancelled) return;
+        setEngine({
+          status: 'failed',
+          issue: error instanceof DesktopRequiredError
+            ? issueFromDesktopRequired(error)
+            : classifyMotionError(error, 'preview'),
+        });
+      }
+    }, 400);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [composition, renderedVideoPath]);
+
+  // Seek the engine page to a time. Calls are coalesced so the last requested time always wins and
+  // the picture depends only on that time, never on how we got there.
+  const seekState = useRef<{ busy: boolean; latest: number | null }>({ busy: false, latest: null });
+  const seekEngine = useCallback(
+    (timeSec: number) => {
+      if (engine.status !== 'ready') return;
+      const win = iframeRef.current?.contentWindow as (Window & {
+        __onFrame__?: (state: unknown) => Promise<void>;
+        __MOTION__?: unknown;
+      }) | null | undefined;
+      if (!win || typeof win.__onFrame__ !== 'function') return;
+      const { fps, durationSec } = engine.preview;
+      const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
+      seekState.current.latest = timeSec;
+      if (seekState.current.busy) return;
+      const run = async () => {
+        seekState.current.busy = true;
+        try {
+          while (seekState.current.latest !== null) {
+            const t = seekState.current.latest;
+            seekState.current.latest = null;
+            const frame = Math.min(totalFrames - 1, Math.max(0, Math.floor(t * fps)));
+            const state = { frame, time: frame / fps, progress: frame / totalFrames, fps, totalFrames, seed: 1 };
+            win.__MOTION__ = state;
+            await win.__onFrame__!(state);
+          }
+        } catch (error) {
+          setEngine({ status: 'failed', issue: classifyMotionError(error, 'preview') });
+          setEngineReady(false);
+        } finally {
+          seekState.current.busy = false;
+        }
+      };
+      void run();
+    },
+    [engine],
+  );
+
+  const handleEngineLoad = useCallback(async () => {
+    const win = iframeRef.current?.contentWindow as (Window & { __MOTION_READY__?: Promise<unknown> }) | null | undefined;
+    try {
+      if (win?.__MOTION_READY__) await win.__MOTION_READY__;
+      setEngineReady(true);
+    } catch (error) {
+      setEngine({ status: 'failed', issue: classifyMotionError(error, 'preview') });
+    }
+  }, []);
+
+  useEffect(() => {
+    if (engineActive) seekEngine(currentTime);
+    else renderFrame(currentTime);
+  }, [currentTime, renderFrame, seekEngine, engineActive]);
+
+  // Fit the native-size engine page to the available width without changing its layout.
+  useEffect(() => {
+    const element = stageRef.current;
+    if (!element) return;
+    const measure = () => setStageWidth(element.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [engine.status]);
 
   const togglePlay = () => {
     if (currentTime >= duration) {
@@ -111,7 +228,8 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
   const handleRestart = () => {
     setCurrentTime(0);
     if (!isPlaying) {
-      renderFrame(0);
+      if (engineActive) seekEngine(0);
+      else renderFrame(0);
     }
   };
 
@@ -214,23 +332,55 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
             }}
           />
         ) : (
-          <canvas
-            ref={canvasRef}
-            width={composition.width || 1080}
-            height={composition.height || 1080}
-            style={{
-              maxWidth: '100%',
-              maxHeight: 480,
-              objectFit: 'contain',
-              borderRadius: 6,
-              boxShadow: '0 8px 30px rgba(0,0,0,0.7)',
-              border: '1px solid var(--line)',
-            }}
-          />
+          <>
+            {engine.status === 'ready' && (
+              <div
+                ref={stageRef}
+                data-testid="motion-engine-stage"
+                style={{ width: '100%', display: engineActive ? 'flex' : 'none', justifyContent: 'center' }}
+              >
+                {(() => {
+                  const { width, height } = engine.preview;
+                  const scale = Math.min(Math.max((stageWidth || width) / width, 0.05), 480 / height, 2);
+                  return (
+                    <div style={{ width: width * scale, height: height * scale, boxShadow: '0 8px 30px rgba(0,0,0,0.7)', border: '1px solid var(--line)', borderRadius: 6, overflow: 'hidden' }}>
+                      <iframe
+                        ref={iframeRef}
+                        title="Prévia do Motion Studio"
+                        data-testid="motion-engine-frame"
+                        sandbox="allow-scripts allow-same-origin"
+                        srcDoc={engine.preview.html}
+                        onLoad={handleEngineLoad}
+                        style={{ width, height, border: 0, display: 'block', transformOrigin: '0 0', transform: `scale(${scale})`, background: '#0B0F10' }}
+                      />
+                    </div>
+                  );
+                })()}
+              </div>
+            )}
+            <canvas
+              ref={canvasRef}
+              width={composition.width || 1080}
+              height={composition.height || 1080}
+              style={{
+                display: engineActive ? 'none' : 'block',
+                maxWidth: '100%',
+                maxHeight: 480,
+                objectFit: 'contain',
+                borderRadius: 6,
+                boxShadow: '0 8px 30px rgba(0,0,0,0.7)',
+                border: '1px solid var(--line)',
+              }}
+            />
+          </>
         )}
         {!renderedVideoPath && (
           <span style={{ position: 'absolute', left: 24, bottom: 24, padding: '5px 8px', borderRadius: 6, background: 'rgba(11,15,16,.84)', color: 'var(--muted)', fontSize: 11 }}>
-            Prévia de edição · o MP4 homologado aparece aqui após o MOTION renderizar.
+            {engineActive
+              ? 'Prévia fiel · mesmo motor da exportação, posicionada pelo tempo da timeline.'
+              : engine.status === 'loading'
+                ? 'Gerando a prévia fiel com o motor do Motion Studio...'
+                : 'Prévia aproximada (canvas) · o MP4 homologado aparece aqui após o MOTION renderizar.'}
           </span>
         )}
         {renderError && (
@@ -256,6 +406,29 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
         )}
       </div>
 
+      {!renderedVideoPath && (engine.status === 'failed' || canvasDiagnostics.length > 0) && (
+        <div
+          role="status"
+          data-testid="motion-preview-issue"
+          style={{ padding: '10px 16px', background: 'var(--surface)', borderTop: '1px solid var(--line)', display: 'grid', gap: 4, fontSize: 12, color: 'var(--fg)' }}
+        >
+          {engine.status === 'failed' && (
+            <div data-testid="motion-engine-issue" data-category={engine.issue.category}>
+              <strong>{engine.issue.title}.</strong> {engine.issue.message}
+              {engine.issue.hint ? ` ${engine.issue.hint}` : ''}
+              {engine.issue.category !== 'desktop-required' && engine.issue.category !== 'runtime-unavailable'
+                ? ' Mostrando a prévia aproximada (canvas).'
+                : ' Mostrando a prévia aproximada (canvas), sem os componentes do MOTION Core.'}
+            </div>
+          )}
+          {canvasDiagnostics.map((d) => (
+            <div key={`${d.layerId}-${d.kind}`} data-testid="motion-canvas-diagnostic" data-kind={d.kind}>
+              <strong>{d.kind === 'core' ? 'Prévia aproximada' : 'Componente desconhecido'}:</strong> camada “{d.layerName}” — {d.message}
+            </div>
+          ))}
+        </div>
+      )}
+
       {!renderedVideoPath && <div
         style={{
           padding: '12px 16px',
@@ -277,7 +450,8 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
             onChange={(e) => {
               const val = parseFloat(e.target.value);
               setCurrentTime(val);
-              renderFrame(val);
+              if (engineActive) seekEngine(val);
+              else renderFrame(val);
             }}
             style={{
               flex: 1,
