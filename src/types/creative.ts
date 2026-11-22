@@ -329,6 +329,8 @@ export interface MotionPreview {
 export interface RenderMotionOptions {
   project_id?: string;
   composition_json: string;
+  /** Authored package (`toolsondesk-authored@1`) as JSON; composition_json then only carries dimensions. */
+  authored_json?: string;
   source_json?: string;
   output_filename: string;
   format: 'mp4' | 'webm' | 'png_sequence';
@@ -772,4 +774,66 @@ export interface MotionValidationIssue {
 export interface MotionValidation {
   status: 'PASS' | 'FAIL';
   issues: MotionValidationIssue[];
+}
+
+export interface AuthoredPackage {
+  schema: 'toolsondesk-authored@1';
+  title: string;
+  producer_skill?: string | null;
+  width: number;
+  height: number;
+  fps: number;
+  duration_sec: number;
+  background: string;
+  styles: string;
+  markup: string;
+  script: string;
+  scenes?: { id: string; start: number; end: number; purpose?: string }[];
+  holds?: { start: number; end: number; intentional: boolean }[];
+}
+
+export interface AuthoredGeneration {
+  package: AuthoredPackage;
+  producer_skill: string;
+  skills_used: string[];
+  agent_id: string;
+}
+
+export interface ProducerSkillInfo {
+  name: string;
+  available: boolean;
+  version: string | null;
+  sha256: string | null;
+}
+
+export interface CriticRepair {
+  kind: 'anchor_center_to_corner' | 'shape_kind_from_content' | 'move_into_safe_area' | 'set_color' | 'widen_text_box' | string;
+  safe: boolean;
+  summary: string;
+  layers?: string[];
+  shape?: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  color?: string;
+}
+
+export interface CriticIssue {
+  code: string;
+  severity: 'error' | 'warning' | 'info';
+  scene_id: string | null;
+  layer_id: string | null;
+  time_range: [number, number] | null;
+  detail: string;
+  repair: CriticRepair | null;
+}
+
+export interface CriticReport {
+  status: 'PASS' | 'WARN' | 'FAIL' | 'ERROR';
+  issues: CriticIssue[];
+  applied: { round: number; code: string; layer_id: string | null; repair: CriticRepair }[];
+  composition: MotionComposition | null;
+  note?: string;
+  authored?: boolean;
+  error?: string;
 }

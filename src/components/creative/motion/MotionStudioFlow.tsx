@@ -15,6 +15,10 @@ import { Icon } from '../../common/Icon';
 import { MotionPlayer } from './MotionPlayer';
 import { FidelityNotes, PlanReviewPanel } from './PlanReviewPanel';
 import { CompositionIssuesPanel } from './CompositionIssuesPanel';
+import { CriticPanel } from './CriticPanel';
+import { AuthoredPanel } from './AuthoredPanel';
+import { authoredAssetIds, authoredStubComposition } from '../../../services/motionAuthoring';
+import type { AuthoredPackage } from '../../../types/creative';
 import type { OpenedMotionProject } from '../../../services/motionProjects';
 import { AgentPicker, AgentChoice } from '../AgentPicker';
 import { newRunId } from '../../../services/agents';
@@ -49,6 +53,9 @@ interface MotionStudioState {
   renderProgress: number;
   renderPhase: string;
   renderedVideoPath: string | null;
+  /** Authored package (path B); when set, the stub composition only carries dimensions. */
+  authored: AuthoredPackage | null;
+  authoredOrigin: { agent: string; skills: string[]; example?: boolean } | null;
 }
 
 const initialBriefing: MotionBriefing = {
@@ -104,6 +111,8 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
     renderProgress: 0,
     renderPhase: '',
     renderedVideoPath: null,
+    authored: null,
+    authoredOrigin: null,
   });
 
   const [briefingOpen, setBriefingOpen] = useState(false);
@@ -330,9 +339,12 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
     }
     try {
       // Same adapter/Core checks as preview and export, before saving or rendering anything.
+      const authoredJson = state.authored ? JSON.stringify(state.authored) : undefined;
+      const effective = state.authored ? authoredStubComposition(state.authored) : state.composition;
       const check = await TauriService.validateMotionComposition({
+        ...(authoredJson ? { authored_json: authoredJson } : {}),
         project_id: state.projectId ?? undefined,
-        composition_json: JSON.stringify(state.composition),
+        composition_json: JSON.stringify(effective),
         output_filename: 'validate.mp4',
         format: 'mp4',
         quality: 'standard',
@@ -346,8 +358,11 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
         return;
       }
       const filename = `motion_${Date.now()}.mp4`;
-      const sceneGraph = state.composition;
-      const assetsInUse = new Set(sceneGraph.scenes.flatMap((scene) => scene.layers.map((layer) => layer.asset_id).filter((id): id is string => Boolean(id))));
+      const sceneGraph = effective;
+      const assetsInUse = new Set([
+        ...sceneGraph.scenes.flatMap((scene) => scene.layers.map((layer) => layer.asset_id).filter((id): id is string => Boolean(id))),
+        ...(state.authored ? authoredAssetIds(state.authored) : []),
+      ]);
       const registeredAssets = await TauriService.listCreativeAssets();
       const source: MotionProjectSource = {
         schema_version: 1,
@@ -377,9 +392,9 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
         })),
         agent: {
           id: state.editedPlan?.metadata.generator || 'motion-director',
-          name: 'ToolsOnDesk Creative Agent',
+          name: state.authored ? `Composição autoral (${state.authoredOrigin?.agent ?? 'agente'})` : 'ToolsOnDesk Creative Agent',
           model: null,
-          skill: 'explainer-motion',
+          skill: state.authored?.producer_skill || 'explainer-motion',
         },
       };
       const sourceJson = JSON.stringify(source, null, 2);
@@ -421,8 +436,9 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
       if (!projectId) throw new Error('O projeto MOTION não foi criado.');
       setState((previous) => ({ ...previous, renderStatus: 'queued', renderProgress: 0, renderPhase: 'Aguardando a fila local MOTION...', renderedVideoPath: null }));
       const taskId = await TauriService.renderMotionProject({
+        ...(authoredJson ? { authored_json: authoredJson } : {}),
         project_id: projectId,
-        composition_json: JSON.stringify(state.composition),
+        composition_json: JSON.stringify(effective),
         source_json: sourceJson,
         output_filename: filename,
         format: 'mp4',
@@ -685,6 +701,23 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           </div>
 
           <AgentPicker value={agentChoice} onChange={setAgentChoice} disabled={state.isGenerating} />
+
+          <AuthoredPanel
+            briefing={{ ...(state.briefing ?? initialBriefing), references: state.referenceFiles }}
+            agentId={agentChoice.agentId}
+            agentModel={agentChoice.model || undefined}
+            disabled={state.isGenerating}
+            onPackage={(pkg, origin) => setState(prev => ({
+              ...prev,
+              authored: pkg,
+              authoredOrigin: origin,
+              composition: authoredStubComposition(pkg),
+              currentStep: 'composition',
+              renderedVideoPath: null,
+              renderStatus: 'idle',
+              error: null,
+            }))}
+          />
 
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
             <Button 
@@ -1041,14 +1074,49 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
             </div>
           </div>
 
+          {state.authored && (
+            <div data-testid="authored-info" style={{ backgroundColor: 'var(--surface)', borderRadius: 10, border: '1px solid var(--line)', padding: 14, fontSize: 12, display: 'grid', gap: 6 }}>
+              <strong>Composição autoral · {state.authored.title}</strong>
+              <span style={{ color: 'var(--fg-dim)' }}>
+                Produzida por {state.authoredOrigin?.agent ?? 'agente'} · Skill {state.authored.producer_skill ?? '—'} · {state.authored.width}×{state.authored.height} · {state.authored.fps} fps · {state.authored.duration_sec}s
+                {state.authoredOrigin?.example ? ' · exemplo de homologação (briefing fictício)' : ''}
+              </span>
+              {(state.authored.scenes ?? []).length > 0 && (
+                <div data-testid="authored-timeline" style={{ display: 'flex', gap: 4 }}>
+                  {(state.authored.scenes ?? []).map((sc) => (
+                    <div key={sc.id} title={sc.purpose} style={{ flex: Math.max(0.1, sc.end - sc.start), padding: '6px 8px', borderRadius: 6, background: 'var(--bg)', border: '1px solid var(--line)' }}>
+                      <div style={{ fontWeight: 600 }}>{sc.id}</div>
+                      <div style={{ color: 'var(--fg-dim)' }}>{sc.start.toFixed(1)}–{sc.end.toFixed(1)}s</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <Button variant="ghost" size="sm" onClick={() => setState(prev => ({ ...prev, authored: null, authoredOrigin: null, composition: null, currentStep: 'briefing' }))}>
+                Descartar composição autoral
+              </Button>
+            </div>
+          )}
+
           {/* Composition Player */}
           <MotionPlayer
-            composition={comp}
+            composition={state.authored ? authoredStubComposition(state.authored) : comp}
+            authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
             onExportMp4={handleRenderMp4}
-            onExportRemotion={handleExportRemotion}
+            onExportRemotion={state.authored ? undefined : handleExportRemotion}
           />
-          <FidelityNotes notes={comp.fidelity} />
-          <CompositionIssuesPanel composition={comp} projectId={state.projectId} onChange={(next) => updateComposition(next)} />
+          {!state.authored && <FidelityNotes notes={comp.fidelity} />}
+          <CompositionIssuesPanel
+            composition={state.authored ? authoredStubComposition(state.authored) : comp}
+            authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
+            projectId={state.projectId}
+            onChange={(next) => updateComposition(next)}
+          />
+          <CriticPanel
+            composition={state.authored ? authoredStubComposition(state.authored) : comp}
+            authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
+            projectId={state.projectId}
+            onChange={(next) => updateComposition(next)}
+          />
 
           {/* Scenes & Layers Inspector */}
           <div style={{ 
@@ -1238,13 +1306,25 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
         </div>
 
         <MotionPlayer
-          composition={state.composition}
+          composition={state.authored ? authoredStubComposition(state.authored) : state.composition}
+          authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
           onExportMp4={handleRenderMp4}
-          onExportRemotion={handleExportRemotion}
+          onExportRemotion={state.authored ? undefined : handleExportRemotion}
           renderedVideoPath={state.renderedVideoPath}
         />
-        <FidelityNotes notes={state.composition.fidelity} />
-        <CompositionIssuesPanel composition={state.composition} projectId={state.projectId} onChange={(next) => updateComposition(next)} />
+        {!state.authored && <FidelityNotes notes={state.composition.fidelity} />}
+        <CompositionIssuesPanel
+          composition={state.authored ? authoredStubComposition(state.authored) : state.composition}
+          authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
+          projectId={state.projectId}
+          onChange={(next) => updateComposition(next)}
+        />
+        <CriticPanel
+          composition={state.authored ? authoredStubComposition(state.authored) : state.composition}
+          authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
+          projectId={state.projectId}
+          onChange={(next) => updateComposition(next)}
+        />
 
         {(state.renderStatus === 'queued' || state.renderStatus === 'rendering' || state.renderStatus === 'failed' || state.renderStatus === 'completed') && (
           <div role="status" style={{ border: '1px solid var(--line)', borderRadius: 8, padding: 12, background: 'var(--surface)' }}>

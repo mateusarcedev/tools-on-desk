@@ -71,6 +71,8 @@ export function removeCompositionLayer(composition: MotionComposition, layerId: 
 interface Props {
   composition: MotionComposition;
   projectId?: string | null;
+  /** Authored package JSON: validated by the authored contract instead of the Scene Graph. */
+  authoredJson?: string;
   onChange: (next: MotionComposition) => void;
   /** Reports whether the composition can be exported (validated PASS). */
   onValidity?: (valid: boolean | null) => void;
@@ -79,7 +81,7 @@ interface Props {
 const box: React.CSSProperties = { backgroundColor: 'var(--surface)', borderRadius: 10, border: '1px solid rgba(239, 68, 68, 0.5)', padding: 16, display: 'grid', gap: 10, fontSize: 12 };
 
 /** Validates the composition with the real adapter/Core and offers safe, explicit repairs. */
-export const CompositionIssuesPanel: React.FC<Props> = ({ composition, projectId, onChange, onValidity }) => {
+export const CompositionIssuesPanel: React.FC<Props> = ({ composition, projectId, authoredJson, onChange, onValidity }) => {
   const [report, setReport] = useState<MotionValidation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [assets, setAssets] = useState<CreativeAsset[]>([]);
@@ -91,6 +93,7 @@ export const CompositionIssuesPanel: React.FC<Props> = ({ composition, projectId
     const timer = setTimeout(async () => {
       try {
         const r = await TauriService.validateMotionComposition({
+          ...(authoredJson ? { authored_json: authoredJson } : {}),
           project_id: projectId ?? undefined,
           composition_json: JSON.stringify(composition),
           output_filename: 'validate.mp4',
@@ -111,7 +114,7 @@ export const CompositionIssuesPanel: React.FC<Props> = ({ composition, projectId
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [composition, projectId, onValidity]);
+  }, [composition, projectId, onValidity, authoredJson]);
 
   useEffect(() => {
     TauriService.listCreativeAssets()

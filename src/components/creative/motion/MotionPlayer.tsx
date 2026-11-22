@@ -17,6 +17,8 @@ interface MotionPlayerProps {
   onExportMp4?: () => void;
   onExportRemotion?: () => void;
   renderedVideoPath?: string | null;
+  /** Authored package JSON: the engine preview is built from it (no canvas approximation). */
+  authoredJson?: string;
 }
 
 export const MotionPlayer: React.FC<MotionPlayerProps> = ({
@@ -24,6 +26,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
   onExportMp4,
   onExportRemotion,
   renderedVideoPath,
+  authoredJson,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [isPlaying, setIsPlaying] = useState<boolean>(false);
@@ -61,6 +64,12 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
+      if (authoredJson) {
+        // No canvas approximation of authored code: only the sandboxed engine preview is shown.
+        ctx.fillStyle = composition.background_color || '#0B0F10';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        return;
+      }
       try {
         const diagnostics = renderMotionCanvasFrame(ctx, composition, timeSec, canvas.width, canvas.height);
         setCanvasDiagnostics((previous) => {
@@ -76,7 +85,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
         setIsPlaying(false);
       }
     },
-    [composition]
+    [composition, authoredJson]
   );
 
   // Playback tick
@@ -135,6 +144,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
           output_filename: 'preview.mp4',
           format: 'mp4',
           quality: 'standard',
+          ...(authoredJson ? { authored_json: authoredJson } : {}),
         });
         if (!cancelled) setEngine({ status: 'ready', preview });
       } catch (error) {
@@ -151,7 +161,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [composition, renderedVideoPath]);
+  }, [composition, renderedVideoPath, authoredJson]);
 
   // Seek the engine page to a time. Calls are coalesced so the last requested time always wins and
   // the picture depends only on that time, never on how we got there.
@@ -159,6 +169,14 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
   const seekEngine = useCallback(
     (timeSec: number) => {
       if (engine.status !== 'ready') return;
+      if (authoredJson) {
+        // Authored code runs in an opaque-origin iframe: seek by message, never by direct access.
+        const { fps, durationSec } = engine.preview;
+        const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
+        const frame = Math.min(totalFrames - 1, Math.max(0, Math.floor(timeSec * fps)));
+        iframeRef.current?.contentWindow?.postMessage({ type: 'motion-seek', state: { frame, time: frame / fps, progress: frame / totalFrames, fps, totalFrames, seed: 1 } }, '*');
+        return;
+      }
       const win = iframeRef.current?.contentWindow as (Window & {
         __onFrame__?: (state: unknown) => Promise<void>;
         __MOTION__?: unknown;
@@ -188,10 +206,25 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
       };
       void run();
     },
-    [engine],
+    [engine, authoredJson],
   );
 
+  useEffect(() => {
+    if (!authoredJson) return;
+    const onMessage = (e: MessageEvent) => {
+      if (e.source !== iframeRef.current?.contentWindow || !e.data || typeof e.data !== 'object') return;
+      if (e.data.type === 'motion-ready') setEngineReady(true);
+      if (e.data.type === 'motion-error') {
+        setEngine({ status: 'failed', issue: classifyMotionError(String(e.data.message), 'preview') });
+        setEngineReady(false);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [authoredJson]);
+
   const handleEngineLoad = useCallback(async () => {
+    if (authoredJson) return; // readiness arrives by postMessage
     const win = iframeRef.current?.contentWindow as (Window & { __MOTION_READY__?: Promise<unknown> }) | null | undefined;
     try {
       if (win?.__MOTION_READY__) await win.__MOTION_READY__;
@@ -199,7 +232,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
     } catch (error) {
       setEngine({ status: 'failed', issue: classifyMotionError(error, 'preview') });
     }
-  }, []);
+  }, [authoredJson]);
 
   useEffect(() => {
     if (engineActive) seekEngine(currentTime);
@@ -348,7 +381,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
                         ref={iframeRef}
                         title="Prévia do Motion Studio"
                         data-testid="motion-engine-frame"
-                        sandbox="allow-scripts allow-same-origin"
+                        sandbox={authoredJson ? 'allow-scripts' : 'allow-scripts allow-same-origin'}
                         srcDoc={engine.preview.html}
                         onLoad={handleEngineLoad}
                         style={{ width, height, border: 0, display: 'block', transformOrigin: '0 0', transform: `scale(${scale})`, background: '#0B0F10' }}

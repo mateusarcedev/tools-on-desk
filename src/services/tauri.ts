@@ -49,6 +49,10 @@ import {
   AgentRunEvent,
   MotionAssetAudit,
   MotionValidation,
+  CriticReport,
+  AuthoredGeneration,
+  AuthoredPackage,
+  ProducerSkillInfo,
   MotionSkillStatus,
   EnhancePromptResult,
   GenerationMetadata,
@@ -983,6 +987,31 @@ export const TauriService = {
    * Preview page = the exact HTML the exporter renders. Desktop only: there is deliberately no
    * browser stand-in, so the player falls back to an honest, labelled approximation instead.
    */
+  /** Deterministic critic (+ bounded safe repairs, returned not saved). */
+  async critiqueMotionComposition(options: RenderMotionOptions): Promise<CriticReport> {
+    if (!isTauri()) {
+      mockGuard('critiqueMotionComposition');
+      return { status: 'PASS', issues: [], applied: [], composition: null };
+    }
+    return await invoke<CriticReport>('critique_motion_composition', { options });
+  },
+
+  /** Runs the producer agent (consumes the user's plan quota). The package is not executed. */
+  async generateAuthoredComposition(briefing: MotionBriefing, agentId: string, producerSkill?: string, runId?: string): Promise<AuthoredGeneration> {
+    if (!isTauri()) throw new DesktopRequiredError('Composição autoral');
+    return await invoke<AuthoredGeneration>('generate_authored_composition', { briefing, agentId, producerSkill: producerSkill ?? null, runId: runId ?? null });
+  },
+
+  async listProducerSkills(): Promise<ProducerSkillInfo[]> {
+    if (!isTauri()) return [];
+    return await invoke<ProducerSkillInfo[]>('list_producer_skills');
+  },
+
+  async loadAuthoredExample(): Promise<{ package: AuthoredPackage; asset_id: string; briefing: string }> {
+    if (!isTauri()) throw new DesktopRequiredError('Exemplo autoral');
+    return await invoke('load_authored_example');
+  },
+
   /** Pre-render validation with the same adapter/Core as preview and export. */
   async validateMotionComposition(options: RenderMotionOptions): Promise<MotionValidation> {
     if (!isTauri()) {
