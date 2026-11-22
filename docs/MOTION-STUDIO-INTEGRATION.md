@@ -58,3 +58,33 @@ Chromium) render the same page; the features test compares preview vs exported f
 test), 720×1280, 30 fps, 7.5 s, approved image, 3 scenes; validates codec/size/fps/frames/duration,
 visible change across the timeline, transitions at scene boundaries, no unexpected black frames,
 the asset on screen; writes MP4 + contact sheet under `src-tauri/target/tmp/m16_motion_demo/`.
+
+## M17 — inline SVG contract and pre-render validation
+
+**Root cause of `s1_grid`:** the agent planner wrote a prose description ("Perspective neon grid
+floor: …", 109 bytes, no `<`) into `content` of `svg` layers (`s1_grid`, `s3_particles`, `s4_orbit`).
+Nothing checked the contract; the Core's XML parser failed at byte 1 ("Non-whitespace before first
+tag") and the adapter reported every SVG failure as `UNSAFE_SVG`, which the UI showed as "pick an
+approved image". Only the first broken layer was ever reported.
+
+**Contract** (adapter `resolveInlineSvg`, single authority for preview, export and validation): an
+`svg` layer is exactly one of `asset_id` (approved file) · `component_data.svg_generator`
+(`perspective_grid | line_grid | dot_grid | particle_field | orbit_rings`, deterministic markup) ·
+`content` = one complete `<svg>…</svg>` document (BOM/whitespace trim and an XML declaration are the
+only accepted extras). Rejected before the Core with precise codes: `SVG_MISSING`, `SVG_NOT_MARKUP`,
+`SVG_MARKDOWN`, `SVG_TEXT_BEFORE_ROOT`, `SVG_DATA_URI`, `SVG_ESCAPED`, `SVG_TRUNCATED`,
+`SVG_TOO_LARGE` (512 KiB), `SVG_GENERATOR_INVALID`. Then the Core's strict `validateSvg` runs on
+every inline SVG (generated ones included): `UNSAFE_SVG` = security finding (script, `on*`, external
+or `javascript:` reference), `SVG_MALFORMED` = parse/structure error. Nothing is stripped to force a
+pass.
+
+**Validation:** adapter `validateComposition` / CLI `validate` / Tauri `validate_motion_composition`
+collect every issue (layer, scene, code, recovery `generate_svg | replace_with_asset | remove_layer |
+use_suggested_icon`, suggested generator/icon). The composition action runs the same validation
+first. The plan audit flags malformed `svg` layers before the composition exists. Export is blocked
+in the UI until validation passes; saved projects reopen untouched ("Abrir no Motion Studio").
+
+**Evidence:** `tests/motion_svg_contract.test.mjs` (real Chromium + MOTION CLI + ffprobe, layer
+presence), `cargo test --test m17_svg_export -- --ignored` (real app pipeline). The user's real
+project, once its 3 SVG layers use generators and its 3 icons use `lucide:` ids, validates and
+renders (1080×1920, 600 frames, 20 s).
