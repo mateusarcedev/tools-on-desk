@@ -971,7 +971,7 @@ export async function compositionToMotionHtml(input, options = {}) {
   let initialFrame = firstFrame;
   let driveInit = '';
   if (options.preview) {
-    initialFrame = `window.__MOTION_READY__.then(()=>{${firstFrame}});`;
+    initialFrame = `window.__MOTION_READY__.then(async()=>{const state={frame:0,time:0,progress:0,fps:composition.fps,totalFrames:composition.totalFrames,seed:0};await window.__onFrame__(state);if(!window.__MOTION_STATE__||window.__MOTION_STATE__.frame!==0)throw new Error('O runtime MOTION não confirmou o primeiro frame.');}).catch(error=>{window.__MOTION_ERROR__=String(error&&error.message||error);throw error;});`;
     driveInit = `<script>window.__MOTION_DRIVEN__=true;window.__MOTION__={fps:${composition.fps},totalFrames:${Math.ceil(composition.duration * composition.fps)},seed:1,frame:0,time:0,progress:0};</script>`;
     const frame = await inlineCoreModule(options.coreRoot, 'design-system/frame.js', '__motionFrameModule', ['createMotionDriver']);
     const svg = await inlineCoreModule(options.coreRoot, 'design-system/svg-motion.js', '__motionSvgModule', ['createSvgMotion', 'easings']);

@@ -115,11 +115,85 @@ pub struct AudioMix<'a> {
     /// 0.0..=1.0 linear gain.
     pub volume: f32,
     pub loop_audio: bool,
+    pub start_sec: f32,
+    pub duration_sec: Option<f32>,
+    pub fade_in_sec: f32,
+    pub fade_out_sec: f32,
 }
 
 pub struct MotionStudioManager;
 
 impl MotionStudioManager {
+    /// Recover an authored composition from the newest completed render for a project. Older
+    /// project records did not persist authored HTML in their source envelope, but the exact
+    /// validated adapter input is retained with each render run.
+    pub fn recover_saved_authored_package(project_id: &str) -> AppResult<Option<serde_json::Value>> {
+        if !Self::valid_project_id(project_id) {
+            return Err(AppError::InvalidInput("ID do projeto MOTION inválido.".into()));
+        }
+        let project_dir = crate::platform::PathManager::motion_project_dir(project_id);
+        Self::recover_authored_package_from_runs(&project_dir, project_id)
+    }
+
+    fn recover_authored_package_from_runs(
+        project_dir: &Path,
+        project_id: &str,
+    ) -> AppResult<Option<serde_json::Value>> {
+        if !project_dir.is_dir() {
+            return Ok(None);
+        }
+        let managed_root = fs::canonicalize(project_dir)?;
+        let renders_dir = project_dir.join("renders");
+        let entries = match fs::read_dir(&renders_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut candidates = Vec::new();
+        for entry in entries.flatten() {
+            let run_dir = entry.path();
+            if !run_dir.is_dir() {
+                continue;
+            }
+            let Ok(canonical_run) = fs::canonicalize(&run_dir) else {
+                continue;
+            };
+            if !canonical_run.starts_with(&managed_root) {
+                continue;
+            }
+            let manifest_path = canonical_run.join("render-manifest.json");
+            let Ok(manifest_bytes) = fs::read(manifest_path) else {
+                continue;
+            };
+            let Ok(manifest) = serde_json::from_slice::<serde_json::Value>(&manifest_bytes) else {
+                continue;
+            };
+            if manifest["status"].as_str() != Some("complete")
+                || manifest["project_id"].as_str() != Some(project_id)
+            {
+                continue;
+            }
+            let created_at = manifest["created_at"].as_str().unwrap_or_default().to_owned();
+            candidates.push((created_at, canonical_run));
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+        for (_, run_dir) in candidates {
+            let input_path = run_dir.join("adapter-input.json");
+            let Ok(input_bytes) = fs::read(input_path) else {
+                continue;
+            };
+            let Ok(input) = serde_json::from_slice::<serde_json::Value>(&input_bytes) else {
+                continue;
+            };
+            let package = &input["authored"];
+            if package["schema"].as_str() == Some("toolsondesk-authored@1") {
+                return Ok(Some(package.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn render_frames_args(
         html: &Path,
         frames_dir: &Path,
@@ -164,6 +238,10 @@ impl MotionStudioManager {
                 path,
                 volume: 1.0,
                 loop_audio: false,
+                start_sec: 0.0,
+                duration_sec: None,
+                fade_in_sec: 0.0,
+                fade_out_sec: 0.0,
             }),
             dimensions,
         )
@@ -240,6 +318,134 @@ impl MotionStudioManager {
         args
     }
 
+    /// Mixes independently timed narration, music, and SFX inputs after the deterministic frame
+    /// render. FFmpeg receives argv directly through ProcessManager; no shell parses the filter.
+    pub fn assemble_mp4_args_with_tracks(
+        frames_dir: &Path,
+        output: &Path,
+        fps: u32,
+        crf: u8,
+        tracks: &[AudioMix<'_>],
+        dimensions: (u32, u32),
+    ) -> Vec<OsString> {
+        if tracks.is_empty() {
+            return Self::assemble_mp4_args_mixed(frames_dir, output, fps, crf, None, dimensions);
+        }
+        if tracks.len() == 1 {
+            let track = tracks[0];
+            if track.start_sec <= 0.0
+                && track.duration_sec.is_none()
+                && track.fade_in_sec <= 0.0
+                && track.fade_out_sec <= 0.0
+            {
+                return Self::assemble_mp4_args_mixed(
+                    frames_dir,
+                    output,
+                    fps,
+                    crf,
+                    Some(track),
+                    dimensions,
+                );
+            }
+        }
+
+        let (width, height) = (
+            dimensions.0 - dimensions.0 % 2,
+            dimensions.1 - dimensions.1 % 2,
+        );
+        let video_filter = if (width, height) != dimensions {
+            format!("scale={width}:{height}:flags=lanczos,fps={fps}")
+        } else {
+            format!("fps={fps}")
+        };
+        let mut args: Vec<OsString> = vec![
+            "-v".into(),
+            "error".into(),
+            "-nostats".into(),
+            "-progress".into(),
+            "pipe:1".into(),
+            "-y".into(),
+            "-framerate".into(),
+            fps.to_string().into(),
+            "-start_number".into(),
+            "0".into(),
+            "-i".into(),
+            frames_dir.join("%04d.png").into_os_string(),
+        ];
+        for track in tracks {
+            if track.loop_audio {
+                args.extend(["-stream_loop", "-1"].map(OsString::from));
+            }
+            if track.start_sec > 0.0 {
+                args.push("-itsoffset".into());
+                args.push(format!("{:.3}", track.start_sec).into());
+            }
+            if let Some(duration) = track.duration_sec {
+                args.push("-t".into());
+                args.push(format!("{duration:.3}").into());
+            }
+            args.push("-i".into());
+            args.push(track.path.as_os_str().to_owned());
+        }
+        args.extend(
+            [
+                "-vf".to_string(),
+                video_filter,
+                "-c:v".into(),
+                "libx264".into(),
+                "-crf".into(),
+                crf.to_string(),
+                "-pix_fmt".into(),
+                "yuv420p".into(),
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        let mut filters = Vec::new();
+        let mut mix_inputs = String::new();
+        for (index, track) in tracks.iter().enumerate() {
+            let input_index = index + 1;
+            let label = format!("a{index}");
+            let mut chain = format!("[{input_index}:a]volume={:.3}", track.volume);
+            if track.fade_in_sec > 0.0 {
+                chain.push_str(&format!(",afade=t=in:st=0:d={:.3}", track.fade_in_sec));
+            }
+            if track.fade_out_sec > 0.0 {
+                if let Some(duration) = track.duration_sec {
+                    let start = (duration - track.fade_out_sec).max(0.0);
+                    chain.push_str(&format!(",afade=t=out:st={start:.3}:d={:.3}", track.fade_out_sec));
+                }
+            }
+            chain.push_str(&format!("[{label}]"));
+            filters.push(chain);
+            mix_inputs.push_str(&format!("[{label}]"));
+        }
+        filters.push(format!(
+            "{mix_inputs}amix=inputs={}:duration=longest:dropout_transition=0:normalize=0[aout]",
+            tracks.len()
+        ));
+        args.extend(["-filter_complex".into(), filters.join(";").into()]);
+        args.extend(
+            [
+                "-map".to_string(),
+                "0:v:0".into(),
+                "-map".into(),
+                "[aout]".into(),
+                "-c:a".into(),
+                "aac".into(),
+                "-b:a".into(),
+                "192k".into(),
+                "-shortest".into(),
+                "-movflags".into(),
+                "+faststart".into(),
+            ]
+            .into_iter()
+            .map(OsString::from),
+        );
+        args.push(output.as_os_str().to_owned());
+        args
+    }
+
     /// Contact sheet of the sampled frames (`0000.png`...), tiled with the managed FFmpeg.
     pub fn contact_sheet_args(samples_dir: &Path, output: &Path, count: u32) -> Vec<OsString> {
         let columns = count.clamp(1, 6);
@@ -295,10 +501,29 @@ impl MotionStudioManager {
         }
         let composition: MotionComposition = serde_json::from_str(&options.composition_json)
             .map_err(|error| AppError::Creative(format!("Scene Graph inválido: {error}")))?;
-        if let Some(audio) = composition.audio_track.as_ref() {
+        let audio_tracks = composition
+            .audio_track
+            .iter()
+            .chain(composition.audio_tracks.iter());
+        for audio in audio_tracks {
+            let available_audio_duration = composition.duration_sec - audio.start_time;
+            let effective_audio_duration = audio.duration_sec.unwrap_or(available_audio_duration);
             if audio.file_path.trim().is_empty()
                 || !audio.volume.is_finite()
                 || !(0.0..=1.0).contains(&audio.volume)
+                || !matches!(audio.kind.as_str(), "narration" | "music" | "sfx")
+                || !audio.start_time.is_finite()
+                || audio.start_time < 0.0
+                || audio.start_time >= composition.duration_sec
+                || audio.duration_sec.is_some_and(|duration| {
+                    !duration.is_finite() || duration <= 0.0 || duration > available_audio_duration
+                })
+                || !audio.fade_in_sec.is_finite()
+                || audio.fade_in_sec < 0.0
+                || audio.fade_in_sec > effective_audio_duration
+                || !audio.fade_out_sec.is_finite()
+                || audio.fade_out_sec < 0.0
+                || audio.fade_out_sec > effective_audio_duration
             {
                 return Err(AppError::InvalidInput(
                     "Faixa de áudio MOTION inválida.".into(),
@@ -790,7 +1015,7 @@ impl MotionStudioManager {
         );
 
         let temporary_video = run_dir.join("render.mp4");
-        let audio = Self::prepare_audio_track(&render_source, &assets_dir)?;
+        let audio = Self::prepare_audio_tracks(&render_source, &assets_dir)?;
         let crf = match options.quality.as_str() {
             "standard" => 23,
             "high" => 18,
@@ -798,24 +1023,24 @@ impl MotionStudioManager {
             _ => 23,
         };
         let frame_dimensions = Self::frame_dimensions(&frames_dir)?;
-        let audio_mix = audio.as_deref().map(|path| AudioMix {
-            path,
-            volume: composition
-                .audio_track
-                .as_ref()
-                .map(|track| track.volume)
-                .unwrap_or(1.0),
-            loop_audio: composition
-                .audio_track
-                .as_ref()
-                .is_some_and(|track| track.loop_audio),
-        });
-        let assembly_args = Self::assemble_mp4_args_mixed(
+        let audio_mixes = audio
+            .iter()
+            .map(|(path, track)| AudioMix {
+                path,
+                volume: track.volume,
+                loop_audio: track.loop_audio,
+                start_sec: track.start_time,
+                duration_sec: track.duration_sec,
+                fade_in_sec: track.fade_in_sec,
+                fade_out_sec: track.fade_out_sec,
+            })
+            .collect::<Vec<_>>();
+        let assembly_args = Self::assemble_mp4_args_with_tracks(
             &frames_dir,
             &temporary_video,
             composition.fps,
             crf,
-            audio_mix,
+            &audio_mixes,
             frame_dimensions,
         );
         commands.push(Self::command_evidence(&ffmpeg, &assembly_args));
@@ -889,7 +1114,7 @@ impl MotionStudioManager {
             &cli,
             &temporary_video,
             &manifest.dimensions,
-            audio.is_some(),
+            !audio.is_empty(),
             &qa_context_path,
         );
         commands.push(Self::command_evidence(&node, &media_qa_args));
@@ -1125,6 +1350,7 @@ impl MotionStudioManager {
             return Ok(MotionProjectSource {
                 schema_version: 1,
                 briefing: project.prompt.unwrap_or_else(|| project.title.clone()),
+                original_prompt: None,
                 storyboard: Vec::new(),
                 scene_graph: composition.clone(),
                 assets: Vec::new(),
@@ -1134,11 +1360,13 @@ impl MotionStudioManager {
                     model: None,
                     skill: "explainer-motion".into(),
                 },
+                authored: None,
             });
         }
         Ok(MotionProjectSource {
             schema_version: 1,
             briefing: composition.title.clone(),
+            original_prompt: None,
             storyboard: Vec::new(),
             scene_graph: composition.clone(),
             assets: Vec::new(),
@@ -1148,6 +1376,7 @@ impl MotionStudioManager {
                 model: None,
                 skill: "explainer-motion".into(),
             },
+            authored: None,
         })
     }
 
@@ -1201,6 +1430,9 @@ impl MotionStudioManager {
             }
         }
         if let Some(audio) = composition.audio_track.as_ref() {
+            requested_paths.insert(PathBuf::from(&audio.file_path));
+        }
+        for audio in &composition.audio_tracks {
             requested_paths.insert(PathBuf::from(&audio.file_path));
         }
         let allowed_roots = [
@@ -1285,6 +1517,11 @@ impl MotionStudioManager {
                     audio.file_path = target.to_string_lossy().into_owned();
                 }
             }
+            for audio in &mut source.scene_graph.audio_tracks {
+                if Path::new(&audio.file_path) == original {
+                    audio.file_path = target.to_string_lossy().into_owned();
+                }
+            }
             mapped.insert(
                 asset.id.clone(),
                 MotionSourceAsset {
@@ -1303,22 +1540,36 @@ impl MotionStudioManager {
         Ok(())
     }
 
-    fn prepare_audio_track(
+    fn prepare_audio_tracks(
         source: &MotionProjectSource,
         assets_dir: &Path,
-    ) -> AppResult<Option<PathBuf>> {
-        let Some(audio) = source.scene_graph.audio_track.as_ref() else {
-            return Ok(None);
-        };
-        let audio_path = PathBuf::from(&audio.file_path);
-        let managed_assets = fs::canonicalize(assets_dir)?;
-        let canonical_audio = fs::canonicalize(&audio_path)?;
-        if !canonical_audio.starts_with(&managed_assets) || !canonical_audio.is_file() {
-            return Err(AppError::InvalidInput(
-                "A faixa de áudio não foi copiada para os assets locais deste render.".into(),
-            ));
+    ) -> AppResult<Vec<(PathBuf, crate::domain::MotionAudioTrack)>> {
+        let composition = &source.scene_graph;
+        let mut requested = composition
+            .audio_track
+            .iter()
+            .chain(composition.audio_tracks.iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        if requested.is_empty() {
+            return Ok(vec![]);
         }
-        Ok(Some(canonical_audio))
+        let managed_assets = fs::canonicalize(assets_dir)?;
+        let mut prepared = Vec::with_capacity(requested.len());
+        for mut audio in requested.drain(..) {
+            let audio_path = PathBuf::from(&audio.file_path);
+            let canonical_audio = fs::canonicalize(&audio_path)?;
+            if !canonical_audio.starts_with(&managed_assets) || !canonical_audio.is_file() {
+                return Err(AppError::InvalidInput(
+                    "Uma faixa de áudio não foi copiada para os assets locais deste render.".into(),
+                ));
+            }
+            if audio.duration_sec.is_none() {
+                audio.duration_sec = Some((composition.duration_sec - audio.start_time).max(0.01));
+            }
+            prepared.push((canonical_audio, audio));
+        }
+        Ok(prepared)
     }
 
     fn storyboard_markdown(scenes: &[MotionStoryboardScene]) -> String {
@@ -1567,14 +1818,20 @@ impl MotionStudioManager {
     /// The preview page is silent; the audio mix (volume/loop) only exists in the exported MP4.
     /// Stated explicitly so preview and export do not silently diverge.
     pub fn preview_audio_note(composition: &MotionComposition) -> Option<serde_json::Value> {
-        let audio = composition.audio_track.as_ref()?;
+        let tracks = composition
+            .audio_track
+            .iter()
+            .chain(composition.audio_tracks.iter())
+            .collect::<Vec<_>>();
+        if tracks.is_empty() {
+            return None;
+        }
+        let narration = tracks.iter().filter(|track| track.kind == "narration").count();
+        let music = tracks.iter().filter(|track| track.kind == "music").count();
+        let sfx = tracks.iter().filter(|track| track.kind == "sfx").count();
         Some(serde_json::json!({
             "kind": "audio_export_only",
-            "message": format!(
-                "A prévia é silenciosa: a faixa de áudio é mixada só na exportação MP4 (volume {:.0}%{}).",
-                audio.volume * 100.0,
-                if audio.loop_audio { ", em loop até o fim do vídeo" } else { "" }
-            ),
+            "message": format!("A prévia é silenciosa. O MP4 mixará {narration} faixa(s) de narração, {music} trilha(s) musical(is) e {sfx} efeito(s) sonoro(s)."),
         }))
     }
 
@@ -2264,6 +2521,46 @@ mod tests {
         assert!(MotionStudioManager::contact_sheet_sample_indices(0).is_empty());
     }
 
+    #[test]
+    fn authored_recovery_uses_latest_completed_run_and_ignores_cancelled_runs() {
+        let root = std::env::temp_dir().join(format!("mission20-recovery-{}", Uuid::new_v4()));
+        let older = root.join("renders/older");
+        let cancelled = root.join("renders/cancelled");
+        let newer = root.join("renders/newer");
+        for dir in [&older, &cancelled, &newer] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        for (dir, status, run_id, package_title) in [
+            (&older, "complete", "older", "Old"),
+            (&cancelled, "cancelled", "cancelled", "Cancelled"),
+            (&newer, "complete", "newer", "Latest"),
+        ] {
+            fs::write(
+                dir.join("render-manifest.json"),
+                serde_json::json!({
+                    "status": status,
+                    "project_id": "project-20",
+                    "run_id": run_id,
+                    "created_at": if run_id == "newer" { "2026-11-22T12:00:00Z" } else { "2026-11-21T12:00:00Z" },
+                }).to_string(),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("adapter-input.json"),
+                serde_json::json!({
+                    "authored": { "schema": "toolsondesk-authored@1", "title": package_title }
+                }).to_string(),
+            )
+            .unwrap();
+        }
+
+        let recovered = MotionStudioManager::recover_authored_package_from_runs(&root, "project-20")
+            .unwrap();
+
+        assert_eq!(recovered.unwrap()["title"], "Latest");
+        fs::remove_dir_all(root).unwrap();
+    }
+
     // --- assembly without Python -------------------------------------------------------------
 
     fn strings(args: &[OsString]) -> Vec<String> {
@@ -2315,6 +2612,46 @@ mod tests {
             "odd sizes become even"
         );
         assert!(!with_audio.contains(" -an "));
+    }
+
+    #[test]
+    fn audio_tracks_are_synchronized_and_mixed_with_volume_fades_and_looping() {
+        let tracks = [
+            AudioMix {
+                path: Path::new("/managed/narracao.wav"),
+                volume: 1.0,
+                loop_audio: false,
+                start_sec: 0.0,
+                duration_sec: Some(28.0),
+                fade_in_sec: 0.2,
+                fade_out_sec: 0.4,
+            },
+            AudioMix {
+                path: Path::new("/managed/trilha.mp3"),
+                volume: 0.25,
+                loop_audio: true,
+                start_sec: 0.5,
+                duration_sec: None,
+                fade_in_sec: 0.8,
+                fade_out_sec: 0.0,
+            },
+        ];
+        let args = strings(&MotionStudioManager::assemble_mp4_args_with_tracks(
+            Path::new("/work/frames"),
+            Path::new("/work/final.mp4"),
+            30,
+            18,
+            &tracks,
+            (1080, 1920),
+        ));
+        let joined = args.join(" ");
+        assert!(joined.contains("-i /managed/narracao.wav"));
+        assert!(joined.contains("-stream_loop -1 -itsoffset 0.500 -i /managed/trilha.mp3"));
+        assert!(joined.contains("[1:a]volume=1.000,afade=t=in:st=0:d=0.200,afade=t=out:st=27.600:d=0.400[a0]"));
+        assert!(joined.contains("[2:a]volume=0.250,afade=t=in:st=0:d=0.800[a1]"));
+        assert!(joined.contains("[a0][a1]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[aout]"));
+        assert!(joined.contains("-map 0:v:0 -map [aout] -c:a aac -b:a 192k -shortest"));
+        assert!(!joined.contains("-an"));
     }
 
     #[test]
@@ -2738,6 +3075,10 @@ mod tests {
                 path: a,
                 volume: 0.5,
                 loop_audio: true,
+                start_sec: 0.0,
+                duration_sec: None,
+                fade_in_sec: 0.0,
+                fade_out_sec: 0.0,
             }),
             (100, 100),
         ));
@@ -2756,13 +3097,13 @@ mod tests {
 
     #[test]
     fn preview_validation_accepts_volume_and_loop_but_rejects_out_of_range() {
-        let make = |volume: f32, looped: bool| {
+        let make = |volume: f32, looped: bool, duration_sec: Option<f32>, fade_in_sec: f32| {
             RenderMotionOptions {
             project_id: None,
             composition_json: serde_json::json!({
                 "id": "c", "title": "t", "width": 640, "height": 360, "fps": 30, "duration_sec": 1.0,
                 "background_color": "#000000", "scenes": [],
-                "audio_track": {"file_path": "/x/a.m4a", "volume": volume, "loop_audio": looped}
+                "audio_track": {"file_path": "/x/a.m4a", "volume": volume, "loop_audio": looped, "duration_sec": duration_sec, "fade_in_sec": fade_in_sec}
             })
             .to_string(),
             source_json: None,
@@ -2772,9 +3113,11 @@ mod tests {
             authored_json: None,
         }
         };
-        assert!(MotionStudioManager::validate_options(&make(0.8, true)).is_ok());
-        assert!(MotionStudioManager::validate_options(&make(1.5, false)).is_err());
-        assert!(MotionStudioManager::validate_options(&make(-0.1, false)).is_err());
+        assert!(MotionStudioManager::validate_options(&make(0.8, true, Some(0.8), 0.2)).is_ok());
+        assert!(MotionStudioManager::validate_options(&make(1.5, false, None, 0.0)).is_err());
+        assert!(MotionStudioManager::validate_options(&make(-0.1, false, None, 0.0)).is_err());
+        assert!(MotionStudioManager::validate_options(&make(0.8, false, Some(1.1), 0.0)).is_err());
+        assert!(MotionStudioManager::validate_options(&make(0.8, false, Some(0.5), 0.6)).is_err());
     }
 
     async fn mean_volume_db(ffmpeg: &Path, file: &Path) -> f64 {
@@ -2837,6 +3180,10 @@ mod tests {
                     path: &audio,
                     volume,
                     loop_audio: true,
+                    start_sec: 0.0,
+                    duration_sec: None,
+                    fade_in_sec: 0.0,
+                    fade_out_sec: 0.0,
                 }),
                 (160, 90),
             );

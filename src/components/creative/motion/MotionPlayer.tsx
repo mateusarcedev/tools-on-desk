@@ -42,6 +42,8 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
   const [engineReady, setEngineReady] = useState(false);
   const [canvasDiagnostics, setCanvasDiagnostics] = useState<CanvasDiagnostic[]>([]);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const authoredSeekSequence = useRef(0);
+  const pendingAuthoredSeek = useRef<{ requestId: number; frame: number; timeout: number } | null>(null);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [stageWidth, setStageWidth] = useState(0);
 
@@ -131,6 +133,20 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
 
   const engineActive = engine.status === 'ready' && engineReady && !renderedVideoPath;
 
+  // A mounted iframe is not evidence of a working preview. The authored bridge must confirm that
+  // its first composition frame completed; otherwise the user sees a bounded, explicit failure.
+  useEffect(() => {
+    if (renderedVideoPath || engine.status !== 'ready' || engineReady) return;
+    const timeout = window.setTimeout(() => {
+      setEngine({
+        status: 'failed',
+        issue: classifyMotionError('O preview não confirmou a inicialização e o primeiro frame em 12 segundos. Verifique erros do runtime MOTION/WebKitGTK e abra novamente o projeto.', 'preview'),
+      });
+      setEngineReady(false);
+    }, 12_000);
+    return () => window.clearTimeout(timeout);
+  }, [engine.status, engineReady, renderedVideoPath]);
+
   // Build the exact exporter page whenever the composition changes (debounced, newest wins).
   useEffect(() => {
     if (renderedVideoPath) return;
@@ -174,12 +190,28 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
         const { fps, durationSec } = engine.preview;
         const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
         const frame = Math.min(totalFrames - 1, Math.max(0, Math.floor(timeSec * fps)));
-        iframeRef.current?.contentWindow?.postMessage({ type: 'motion-seek', state: { frame, time: frame / fps, progress: frame / totalFrames, fps, totalFrames, seed: 1 } }, '*');
+        const target = iframeRef.current?.contentWindow;
+        if (!target) {
+          setEngine({ status: 'failed', issue: classifyMotionError('O iframe do preview autoral foi fechado durante a busca na timeline.', 'preview') });
+          setEngineReady(false);
+          return;
+        }
+        if (pendingAuthoredSeek.current) window.clearTimeout(pendingAuthoredSeek.current.timeout);
+        const requestId = ++authoredSeekSequence.current;
+        const timeout = window.setTimeout(() => {
+          if (pendingAuthoredSeek.current?.requestId !== requestId) return;
+          pendingAuthoredSeek.current = null;
+          setEngine({ status: 'failed', issue: classifyMotionError(`O preview não confirmou o frame ${frame} solicitado pela timeline.`, 'preview') });
+          setEngineReady(false);
+        }, 5_000);
+        pendingAuthoredSeek.current = { requestId, frame, timeout };
+        target.postMessage({ type: 'motion-seek', requestId, state: { frame, time: frame / fps, progress: frame / totalFrames, fps, totalFrames, seed: 1 } }, '*');
         return;
       }
       const win = iframeRef.current?.contentWindow as (Window & {
         __onFrame__?: (state: unknown) => Promise<void>;
         __MOTION__?: unknown;
+        __MOTION_STATE__?: { frame?: number };
       }) | null | undefined;
       if (!win || typeof win.__onFrame__ !== 'function') return;
       const { fps, durationSec } = engine.preview;
@@ -196,6 +228,10 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
             const state = { frame, time: frame / fps, progress: frame / totalFrames, fps, totalFrames, seed: 1 };
             win.__MOTION__ = state;
             await win.__onFrame__!(state);
+            const rendered = win.__MOTION_STATE__;
+            if (!rendered || Number(rendered.frame) !== frame) {
+              throw new Error(`O runtime não confirmou a composição do frame ${frame}.`);
+            }
           }
         } catch (error) {
           setEngine({ status: 'failed', issue: classifyMotionError(error, 'preview') });
@@ -213,8 +249,28 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
     if (!authoredJson) return;
     const onMessage = (e: MessageEvent) => {
       if (e.source !== iframeRef.current?.contentWindow || !e.data || typeof e.data !== 'object') return;
-      if (e.data.type === 'motion-ready') setEngineReady(true);
+      if (e.data.type === 'motion-ready') {
+        if (e.data.frame !== 0 || e.data.initialized !== true) {
+          setEngine({ status: 'failed', issue: classifyMotionError('O preview autoral informou inicialização sem confirmar um primeiro frame válido.', 'preview') });
+          setEngineReady(false);
+          return;
+        }
+        setEngineReady(true);
+      }
+      if (e.data.type === 'motion-seeked') {
+        const pending = pendingAuthoredSeek.current;
+        if (!pending || e.data.requestId !== pending.requestId) return;
+        window.clearTimeout(pending.timeout);
+        pendingAuthoredSeek.current = null;
+        if (Number(e.data.frame) !== pending.frame) {
+          setEngine({ status: 'failed', issue: classifyMotionError(`O preview confirmou o frame ${String(e.data.frame)} quando a timeline pediu ${pending.frame}.`, 'preview') });
+          setEngineReady(false);
+        }
+      }
       if (e.data.type === 'motion-error') {
+        if (pendingAuthoredSeek.current && e.data.requestId !== undefined && e.data.requestId !== pendingAuthoredSeek.current.requestId) return;
+        if (pendingAuthoredSeek.current) window.clearTimeout(pendingAuthoredSeek.current.timeout);
+        pendingAuthoredSeek.current = null;
         setEngine({ status: 'failed', issue: classifyMotionError(String(e.data.message), 'preview') });
         setEngineReady(false);
       }
@@ -223,16 +279,54 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
     return () => window.removeEventListener('message', onMessage);
   }, [authoredJson]);
 
+  useEffect(() => () => {
+    if (pendingAuthoredSeek.current) window.clearTimeout(pendingAuthoredSeek.current.timeout);
+    pendingAuthoredSeek.current = null;
+  }, []);
+
   const handleEngineLoad = useCallback(async () => {
     if (authoredJson) return; // readiness arrives by postMessage
-    const win = iframeRef.current?.contentWindow as (Window & { __MOTION_READY__?: Promise<unknown> }) | null | undefined;
+    const win = iframeRef.current?.contentWindow as (Window & {
+      __MOTION_READY__?: Promise<unknown>;
+      __onFrame__?: (state: unknown) => Promise<void>;
+      __MOTION__?: { frame?: number };
+      __MOTION_STATE__?: { frame?: number };
+    }) | null | undefined;
     try {
-      if (win?.__MOTION_READY__) await win.__MOTION_READY__;
+      if (!win) throw new Error('O iframe do preview MOTION não está disponível.');
+      const callbackDeadline = Date.now() + 10_000;
+      while ((!win.__MOTION_READY__ || typeof win.__onFrame__ !== 'function') && Date.now() < callbackDeadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 50));
+      }
+      if (!win.__MOTION_READY__ || typeof win.__onFrame__ !== 'function') {
+        throw new Error('O runtime MOTION não expôs os callbacks de inicialização e composição em 10 segundos.');
+      }
+      let readinessTimeout: number | undefined;
+      try {
+        await Promise.race([
+          win.__MOTION_READY__,
+          new Promise<never>((_, reject) => {
+            readinessTimeout = window.setTimeout(() => reject(new Error('O runtime MOTION não concluiu a inicialização em 10 segundos.')), 10_000);
+          }),
+        ]);
+      } finally {
+        if (readinessTimeout !== undefined) window.clearTimeout(readinessTimeout);
+      }
+      const { fps, durationSec } = engine.status === 'ready' ? engine.preview : { fps: composition.fps, durationSec: duration };
+      const totalFrames = Math.max(1, Math.ceil(durationSec * fps));
+      const frame = 0;
+      const state = { frame, time: 0, progress: 0, fps, totalFrames, seed: 1 };
+      win.__MOTION__ = state;
+      await win.__onFrame__(state);
+      if (win.__MOTION_STATE__?.frame !== frame) {
+        throw new Error('O runtime MOTION terminou sem confirmar o primeiro frame renderizado.');
+      }
       setEngineReady(true);
     } catch (error) {
       setEngine({ status: 'failed', issue: classifyMotionError(error, 'preview') });
+      setEngineReady(false);
     }
-  }, [authoredJson]);
+  }, [authoredJson, composition.fps, duration, engine]);
 
   useEffect(() => {
     if (engineActive) seekEngine(currentTime);
@@ -272,6 +366,9 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
     const ms = Math.floor((sec % 1) * 100);
     return `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}.${ms.toString().padStart(2, '0')}`;
   };
+
+  const authoredPreviewPending = Boolean(authoredJson) && engine.status !== 'failed' && !engineReady;
+  const authoredPreviewFailed = Boolean(authoredJson) && engine.status === 'failed';
 
   return (
     <div
@@ -396,7 +493,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
               width={composition.width || 1080}
               height={composition.height || 1080}
               style={{
-                display: engineActive ? 'none' : 'block',
+                display: engineActive || authoredJson ? 'none' : 'block',
                 maxWidth: '100%',
                 maxHeight: 480,
                 objectFit: 'contain',
@@ -407,7 +504,7 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
             />
           </>
         )}
-        {!renderedVideoPath && (
+        {!renderedVideoPath && !authoredJson && (
           <span style={{ position: 'absolute', left: 24, bottom: 24, padding: '5px 8px', borderRadius: 6, background: 'rgba(11,15,16,.84)', color: 'var(--muted)', fontSize: 11 }}>
             {engineActive
               ? 'Prévia fiel · mesmo motor da exportação, posicionada pelo tempo da timeline.'
@@ -415,6 +512,30 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
                 ? 'Gerando a prévia fiel com o motor do Motion Studio...'
                 : 'Prévia aproximada (canvas) · o MP4 homologado aparece aqui após o MOTION renderizar.'}
           </span>
+        )}
+        {!renderedVideoPath && authoredPreviewPending && (
+          <div
+            role="status"
+            data-testid="motion-preview-pending"
+            style={{ position: 'absolute', inset: 16, display: 'grid', placeContent: 'center', gap: 8, padding: 24, border: '1px solid var(--line)', borderRadius: 8, backgroundColor: 'rgba(11, 15, 16, 0.96)', color: 'var(--fg)', textAlign: 'center' }}
+          >
+            <strong>Inicializando o preview autoral</strong>
+            <span style={{ color: 'var(--muted)' }}>
+              {engine.status === 'loading'
+                ? 'Preparando o pacote autoral no runtime MOTION…'
+                : 'Aguardando a primeira composição renderizada pelo runtime MOTION/WebKitGTK…'}
+            </span>
+          </div>
+        )}
+        {!renderedVideoPath && authoredPreviewFailed && engine.status === 'failed' && (
+          <div
+            role="alert"
+            data-testid="motion-preview-authoring-error"
+            style={{ position: 'absolute', inset: 16, display: 'grid', placeContent: 'center', gap: 8, padding: 24, border: '1px solid #EF4444', borderRadius: 8, backgroundColor: 'rgba(11, 15, 16, 0.97)', color: 'var(--fg)', textAlign: 'center' }}
+          >
+            <strong>O preview autoral não iniciou ou não confirmou o frame da timeline</strong>
+            <span style={{ color: 'var(--muted)' }}>{engine.issue.message}{engine.issue.hint ? ` ${engine.issue.hint}` : ''}</span>
+          </div>
         )}
         {renderError && (
           <div
@@ -465,9 +586,11 @@ export const MotionPlayer: React.FC<MotionPlayerProps> = ({
             <div data-testid="motion-engine-issue" data-category={engine.issue.category}>
               <strong>{engine.issue.title}.</strong> {engine.issue.message}
               {engine.issue.hint ? ` ${engine.issue.hint}` : ''}
-              {engine.issue.category !== 'desktop-required' && engine.issue.category !== 'runtime-unavailable'
-                ? ' Mostrando a prévia aproximada (canvas).'
-                : ' Mostrando a prévia aproximada (canvas), sem os componentes do MOTION Core.'}
+              {authoredJson
+                ? ''
+                : engine.issue.category !== 'desktop-required' && engine.issue.category !== 'runtime-unavailable'
+                  ? ' Mostrando a prévia aproximada (canvas).'
+                  : ' Mostrando a prévia aproximada (canvas), sem os componentes do MOTION Core.'}
             </div>
           )}
           {canvasDiagnostics.map((d) => (

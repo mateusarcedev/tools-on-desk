@@ -157,7 +157,8 @@ describe('Creative Studio Frontend Component Tests', () => {
         order: 1,
         title: 'Cena Abertura',
         durationSec: 5.0,
-        scriptText: 'Texto falado da cena',
+        scriptText: 'Polo Industrial de Manaus',
+        narration: 'Texto falado da cena',
         visualCue: 'Movimento de entrada',
         cameraMovement: 'Dolly In',
         approved: false,
@@ -176,7 +177,8 @@ describe('Creative Studio Frontend Component Tests', () => {
 
     expect(screen.getByText('Storyboard & Aprovação de Cenas')).toBeInTheDocument();
     expect(screen.getByText('Cena Abertura')).toBeInTheDocument();
-    expect(screen.getByText('"Texto falado da cena"')).toBeInTheDocument();
+    expect(screen.getByText('“Texto falado da cena”')).toBeInTheDocument();
+    expect(screen.getByText('Polo Industrial de Manaus')).toBeInTheDocument();
 
     fireEvent.click(screen.getByText('Aprovar'));
     expect(handleToggle).toHaveBeenCalledWith('s1');

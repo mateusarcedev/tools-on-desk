@@ -45,6 +45,7 @@ fn test_remotion_export() {
             description: "Test".to_string(),
             visual_cue: "Test".to_string(),
             camera_movement: None,
+            narration: None,
             layers: vec![LayerPlan {
                 id: "layer-1".to_string(),
                 layer_type: LayerType::Text,

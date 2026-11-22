@@ -22,6 +22,7 @@ async fn test_regression_black_frame_detection() -> Result<(), Box<dyn std::erro
         duration_sec: 1.0,
         background_color: "#0B0F10".to_string(),
         audio_track: None,
+        audio_tracks: vec![],
         scenes: vec![MotionScene {
             id: "scene-1".to_string(),
             title: "Scene 1".to_string(),
@@ -220,6 +221,7 @@ fn test_regression_no_dropped_components() {
                 description: "".to_string(),
                 visual_cue: "".to_string(),
                 camera_movement: None,
+                narration: None,
                 layers: vec![LayerPlan {
                     id: format!("layer-{}", name),
                     layer_type: LayerType::Text,
@@ -307,6 +309,7 @@ async fn test_regression_cancellation_stops_render_and_cleans_up()
         duration_sec: 5.0,
         background_color: "#0B0F10".to_string(),
         audio_track: None,
+        audio_tracks: vec![],
         scenes: vec![MotionScene {
             id: "scene-1".to_string(),
             title: "Scene 1".to_string(),
@@ -374,6 +377,7 @@ async fn test_regression_exact_duration_and_frame_count() -> Result<(), Box<dyn 
         duration_sec: 2.0, // 2s * 30fps = 60 frames
         background_color: "#0B0F10".to_string(),
         audio_track: None,
+        audio_tracks: vec![],
         scenes: vec![MotionScene {
             id: "scene-1".to_string(),
             title: "Scene 1".to_string(),
@@ -724,6 +728,7 @@ mod component_type_contract {
                 description: "".to_string(),
                 visual_cue: "".to_string(),
                 camera_movement: None,
+                narration: None,
                 layers: vec![layer],
                 transition_in: None,
                 transition_out: None,

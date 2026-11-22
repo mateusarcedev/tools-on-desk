@@ -17,6 +17,7 @@ import { FidelityNotes, PlanReviewPanel } from './PlanReviewPanel';
 import { CompositionIssuesPanel } from './CompositionIssuesPanel';
 import { CriticPanel } from './CriticPanel';
 import { AuthoredPanel } from './AuthoredPanel';
+import { MotionAudioTracksPanel } from './MotionAudioTracksPanel';
 import { authoredAssetIds, authoredStubComposition } from '../../../services/motionAuthoring';
 import type { AuthoredPackage } from '../../../types/creative';
 import type { OpenedMotionProject } from '../../../services/motionProjects';
@@ -55,7 +56,7 @@ interface MotionStudioState {
   renderedVideoPath: string | null;
   /** Authored package (path B); when set, the stub composition only carries dimensions. */
   authored: AuthoredPackage | null;
-  authoredOrigin: { agent: string; skills: string[]; example?: boolean } | null;
+  authoredOrigin: { agent: string; model?: string | null; skills: string[]; example?: boolean } | null;
 }
 
 const initialBriefing: MotionBriefing = {
@@ -97,7 +98,13 @@ const aspectRatios = [
 export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onProjectCreated, initialProject }) => {
   const [state, setState] = useState<MotionStudioState>({
     currentStep: initialProject ? 'composition' : 'briefing',
-    briefing: initialProject ? { ...initialBriefing, prompt: initialProject.briefing } : null,
+    briefing: initialProject ? {
+      ...initialBriefing,
+      prompt: initialProject.briefing,
+      project_type: initialProject.projectType,
+      style: initialProject.style,
+      aspect_ratio: initialProject.aspectRatio,
+    } : null,
     plan: null,
     editedPlan: null,
     approvedScenes: new Set(),
@@ -110,9 +117,9 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
     renderStatus: 'idle',
     renderProgress: 0,
     renderPhase: '',
-    renderedVideoPath: null,
-    authored: null,
-    authoredOrigin: null,
+    renderedVideoPath: initialProject?.renderedVideoPath ?? null,
+    authored: initialProject?.authored ?? null,
+    authoredOrigin: initialProject?.authoredOrigin ?? null,
   });
 
   const [briefingOpen, setBriefingOpen] = useState(false);
@@ -251,11 +258,12 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
     // Convert StoryboardScene back to ScenePlan and open edit modal
     const scenePlan = state.editedPlan?.scenes.find(s => s.id === scene.id);
     if (scenePlan) {
-      // For now, just allow editing title and duration
       const newTitle = prompt('Editar título da cena:', scenePlan.title);
       if (newTitle) {
         updateScene(scene.id, { title: newTitle });
       }
+      const newNarration = prompt('Editar narração falada desta cena (deixe vazio para sem voz):', scenePlan.narration ?? '');
+      if (newNarration !== null) updateScene(scene.id, { narration: newNarration.trim() || null });
     }
   }, [state.editedPlan, updateScene]);
 
@@ -337,10 +345,22 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
       setState((previous) => ({ ...previous, renderStatus: 'failed', renderPhase: 'Abra o Creative Studio no aplicativo ToolsOnDesk para renderizar pelo MOTION local.' }));
       return;
     }
+    const audioTracks = [
+      ...(state.composition.audio_track ? [state.composition.audio_track] : []),
+      ...(state.composition.audio_tracks ?? []),
+    ];
+    if (!audioTracks.some((track) => track.kind === 'narration')) {
+      const message = audioTracks.length === 0
+        ? 'Este vídeo não tem narração, trilha nem efeitos e será exportado sem áudio. Deseja conscientemente exportar sem áudio?'
+        : 'Este vídeo tem som, mas não tem faixa de narração. Deseja conscientemente exportar sem voz?';
+      if (!window.confirm(message)) return;
+    }
     try {
       // Same adapter/Core checks as preview and export, before saving or rendering anything.
       const authoredJson = state.authored ? JSON.stringify(state.authored) : undefined;
-      const effective = state.authored ? authoredStubComposition(state.authored) : state.composition;
+      const effective = state.authored
+        ? { ...authoredStubComposition(state.authored), audio_track: state.composition.audio_track, audio_tracks: state.composition.audio_tracks ?? [] }
+        : state.composition;
       const check = await TauriService.validateMotionComposition({
         ...(authoredJson ? { authored_json: authoredJson } : {}),
         project_id: state.projectId ?? undefined,
@@ -364,8 +384,13 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
         ...(state.authored ? authoredAssetIds(state.authored) : []),
       ]);
       const registeredAssets = await TauriService.listCreativeAssets();
+      const audioPaths = new Set([
+        ...(sceneGraph.audio_track ? [sceneGraph.audio_track.file_path] : []),
+        ...(sceneGraph.audio_tracks ?? []).map((track) => track.file_path),
+      ]);
       const source: MotionProjectSource = {
         schema_version: 1,
+        original_prompt: state.briefing?.prompt ?? '',
         briefing: [
           state.briefing?.title ? `Título: ${state.briefing.title}` : null,
           state.briefing?.project_type ? `Tipo: ${state.briefing.project_type}` : null,
@@ -379,11 +404,12 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           title: scene.title,
           start_time: scene.start_time,
           duration_sec: scene.duration_sec,
-          narration: scene.layers.find((layer) => layer.layer_type === 'text')?.content || null,
+          narration: scene.narration || null,
           visual_description: [scene.description, scene.visual_cue, scene.camera_movement].filter(Boolean).join(' · '),
         })),
         scene_graph: sceneGraph,
-        assets: registeredAssets.filter((asset) => assetsInUse.has(asset.id)).map((asset) => ({
+        authored: state.authored,
+        assets: registeredAssets.filter((asset) => assetsInUse.has(asset.id) || audioPaths.has(asset.file_path)).map((asset) => ({
           id: asset.id,
           name: asset.name,
           file_path: asset.file_path,
@@ -391,9 +417,9 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           sha256: '',
         })),
         agent: {
-          id: state.editedPlan?.metadata.generator || 'motion-director',
+          id: state.authoredOrigin?.agent || state.editedPlan?.metadata.generator || 'motion-director',
           name: state.authored ? `Composição autoral (${state.authoredOrigin?.agent ?? 'agente'})` : 'ToolsOnDesk Creative Agent',
-          model: null,
+          model: state.authoredOrigin?.model ?? agentChoice.model ?? null,
           skill: state.authored?.producer_skill || 'explainer-motion',
         },
       };
@@ -702,23 +728,6 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
 
           <AgentPicker value={agentChoice} onChange={setAgentChoice} disabled={state.isGenerating} />
 
-          <AuthoredPanel
-            briefing={{ ...(state.briefing ?? initialBriefing), references: state.referenceFiles }}
-            agentId={agentChoice.agentId}
-            agentModel={agentChoice.model || undefined}
-            disabled={state.isGenerating}
-            onPackage={(pkg, origin) => setState(prev => ({
-              ...prev,
-              authored: pkg,
-              authoredOrigin: origin,
-              composition: authoredStubComposition(pkg),
-              currentStep: 'composition',
-              renderedVideoPath: null,
-              renderStatus: 'idle',
-              error: null,
-            }))}
-          />
-
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 8 }}>
             <Button 
               variant="primary" 
@@ -987,6 +996,7 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
       title: s.title,
       durationSec: s.duration_sec,
       scriptText: s.layers.find(l => l.layer_type === 'text')?.content || s.description,
+      narration: s.narration ?? null,
       visualCue: s.visual_cue,
       cameraMovement: s.camera_movement || 'Nenhum',
       approved: state.approvedScenes.has(s.id),
@@ -1033,9 +1043,62 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
     if (!state.composition) return <div>Convertendo para composição...</div>;
 
     const comp = state.composition;
+    const compositionAudioTracks = [
+      ...(comp.audio_track ? [comp.audio_track] : []),
+      ...(comp.audio_tracks ?? []),
+    ];
+    const authoringBriefing = {
+      ...(state.briefing ?? initialBriefing),
+      references: state.referenceFiles,
+      prompt: [
+        state.briefing?.prompt,
+        state.editedPlan ? [
+          'Plano e storyboard aprovados; mantenha narração, texto na tela e visual separados.',
+          ...state.editedPlan.scenes.map((scene) => [
+            `${scene.title} · ${scene.start_time.toFixed(1)}s–${(scene.start_time + scene.duration_sec).toFixed(1)}s`,
+            `NARRAÇÃO: ${scene.narration?.trim() || 'sem narração revisada'}`,
+            `TEXTO NA TELA: ${scene.layers.filter((layer) => layer.layer_type === 'text').map((layer) => layer.content).filter(Boolean).join(' | ') || 'nenhum'}`,
+            `VISUAL: ${[scene.description, scene.visual_cue, scene.camera_movement].filter(Boolean).join(' · ')}`,
+          ].join('\n')).join('\n\n'),
+          `Fatos revisados: ${(state.editedPlan.brief_fidelity?.facts_used ?? []).join(' | ') || 'nenhum dado factual confirmado além do briefing.'}`,
+        ].join('\n\n') : null,
+      ].filter(Boolean).join('\n\n'),
+    };
 
     return (
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 380px', gap: 20, maxWidth: 1300, margin: '0 auto' }}>
+        {state.editedPlan && state.approvedScenes.size > 0 && !initialProject && (
+          <div style={{ gridColumn: '1 / -1' }}>
+            <AuthoredPanel
+              briefing={authoringBriefing}
+              agentId={agentChoice.agentId}
+              agentModel={agentChoice.model || undefined}
+              disabled={state.isGenerating}
+              onPackage={(pkg, origin) => setState((prev) => ({
+                ...prev,
+                authored: pkg,
+                authoredOrigin: origin,
+                composition: {
+                  ...authoredStubComposition(pkg),
+                  audio_track: prev.composition?.audio_track,
+                  audio_tracks: prev.composition?.audio_tracks ?? [],
+                },
+                currentStep: 'composition',
+                renderedVideoPath: null,
+                renderStatus: 'idle',
+                error: null,
+              }))}
+            />
+          </div>
+        )}
+        <div style={{ gridColumn: '1 / -1' }}>
+          <MotionAudioTracksPanel
+            tracks={compositionAudioTracks}
+            durationSec={comp.duration_sec}
+            projectId={state.projectId}
+            onChange={(tracks) => updateComposition({ audio_track: undefined, audio_tracks: tracks })}
+          />
+        </div>
         {/* Main Viewport */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <div style={{ 
@@ -1298,6 +1361,13 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
 
   const renderPreviewStep = () => {
     if (!state.composition) return <div>Carregando...</div>;
+    const audioTracks = [
+      ...(state.composition.audio_track ? [state.composition.audio_track] : []),
+      ...(state.composition.audio_tracks ?? []),
+    ];
+    const previewComposition = state.authored
+      ? { ...authoredStubComposition(state.authored), audio_track: state.composition.audio_track, audio_tracks: state.composition.audio_tracks ?? [] }
+      : state.composition;
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxWidth: 1000, margin: '0 auto' }}>
@@ -1305,8 +1375,15 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
           <h3 style={{ margin: 0, fontSize: 18, fontWeight: 700 }}>Preview Final & Exportação</h3>
         </div>
 
+        <MotionAudioTracksPanel
+          tracks={audioTracks}
+          durationSec={state.composition.duration_sec}
+          projectId={state.projectId}
+          onChange={(tracks) => updateComposition({ audio_track: undefined, audio_tracks: tracks })}
+        />
+
         <MotionPlayer
-          composition={state.authored ? authoredStubComposition(state.authored) : state.composition}
+          composition={previewComposition}
           authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
           onExportMp4={handleRenderMp4}
           onExportRemotion={state.authored ? undefined : handleExportRemotion}
@@ -1314,13 +1391,13 @@ export const MotionStudioFlow: React.FC<MotionStudioFlowProps> = ({ skills, onPr
         />
         {!state.authored && <FidelityNotes notes={state.composition.fidelity} />}
         <CompositionIssuesPanel
-          composition={state.authored ? authoredStubComposition(state.authored) : state.composition}
+          composition={previewComposition}
           authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
           projectId={state.projectId}
           onChange={(next) => updateComposition(next)}
         />
         <CriticPanel
-          composition={state.authored ? authoredStubComposition(state.authored) : state.composition}
+          composition={previewComposition}
           authoredJson={state.authored ? JSON.stringify(state.authored) : undefined}
           projectId={state.projectId}
           onChange={(next) => updateComposition(next)}

@@ -143,6 +143,7 @@ export interface MotionComposition {
   background_color: string;
   scenes: MotionScene[];
   audio_track?: MotionAudioTrack;
+  audio_tracks?: MotionAudioTrack[];
   /** How each plan instruction was handled (realized / approximated / unsupported). */
   fidelity?: FidelityNote[];
 }
@@ -215,10 +216,12 @@ export interface MotionAgentSource {
 export interface MotionProjectSource {
   schema_version: 1;
   briefing: string;
+  original_prompt?: string;
   storyboard: MotionStoryboardScene[];
   scene_graph: MotionComposition;
   assets: MotionSourceAsset[];
   agent: MotionAgentSource;
+  authored?: AuthoredPackage | null;
 }
 
 export interface MotionRenderProgressEvent {
@@ -310,9 +313,14 @@ export interface MotionAnimation {
 }
 
 export interface MotionAudioTrack {
+  kind: 'narration' | 'music' | 'sfx' | string;
   file_path: string;
   volume: number;
   loop_audio: boolean;
+  start_time: number;
+  duration_sec?: number | null;
+  fade_in_sec: number;
+  fade_out_sec: number;
 }
 
 /** Exporter page for a composition, built by the real adapter + MOTION Core (see `motion_preview_html`). */
@@ -606,6 +614,7 @@ export interface ScenePlan {
   start_time: number;
   description: string;
   visual_cue: string;
+  narration?: string | null;
   camera_movement?: string;
   layers: LayerPlan[];
   transition_in?: TransitionPlan;
@@ -694,6 +703,7 @@ export interface AudioPlan {
 export interface AudioTrackPlan {
   id: string;
   name: string;
+  kind?: 'narration' | 'music' | 'sfx' | string;
   asset_path: string;
   start_time: number;
   duration_sec?: number;
@@ -797,6 +807,7 @@ export interface AuthoredGeneration {
   producer_skill: string;
   skills_used: string[];
   agent_id: string;
+  model?: string | null;
 }
 
 export interface ProducerSkillInfo {

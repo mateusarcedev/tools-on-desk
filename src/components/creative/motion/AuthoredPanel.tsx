@@ -16,7 +16,7 @@ interface Props {
   agentId: string;
   agentModel?: string;
   disabled?: boolean;
-  onPackage: (pkg: AuthoredPackage, origin: { agent: string; skills: string[]; example?: boolean }) => void;
+  onPackage: (pkg: AuthoredPackage, origin: { agent: string; model?: string | null; skills: string[]; example?: boolean }) => void;
 }
 
 /**
@@ -47,7 +47,7 @@ export const AuthoredPanel: React.FC<Props> = ({ briefing, agentId, agentModel, 
     setError(null);
     try {
       const r = await TauriService.generateAuthoredComposition({ ...briefing, agent_model: agentModel }, agentId, skill || undefined, id);
-      onPackage(r.package, { agent: r.agent_id, skills: r.skills_used });
+      onPackage(r.package, { agent: r.agent_id, model: r.model ?? agentModel ?? null, skills: r.skills_used });
     } catch (e: any) {
       setError(String(e?.message || e));
     } finally {

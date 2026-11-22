@@ -68,6 +68,7 @@ async fn test_big_o_educational_video() {
                 description: "Abertura impactante com matriz de dados e definição de complexidade assintótica".to_string(),
                 visual_cue: "Grid cibernético pulsando, título centralizado e selo ToolsOnDesk".to_string(),
                 camera_movement: None,
+                narration: None,
                 transition_in: None,
                 transition_out: Some(TransitionPlan {
                     type_: "wipe".to_string(),
@@ -94,6 +95,7 @@ async fn test_big_o_educational_video() {
                 description: "Acesso direto por índice em array independente do tamanho dos dados".to_string(),
                 visual_cue: "Vetor com ponteiro fixo arr[3] destacando acesso em tempo constante".to_string(),
                 camera_movement: None,
+                narration: None,
                 transition_in: None,
                 transition_out: Some(TransitionPlan {
                     type_: "slide".to_string(),
@@ -120,6 +122,7 @@ async fn test_big_o_educational_video() {
                 description: "Busca binária reduzindo o espaço de busca pela metade a cada etapa".to_string(),
                 visual_cue: "Vetor ordenado com subdivisão recursiva rápida".to_string(),
                 camera_movement: None,
+                narration: None,
                 transition_in: None,
                 transition_out: Some(TransitionPlan {
                     type_: "slide".to_string(),
@@ -146,6 +149,7 @@ async fn test_big_o_educational_video() {
                 description: "Busca linear percorrendo cada um dos N elementos da lista".to_string(),
                 visual_cue: "Ponteiro varrendo sequencialmente todos os índices de 0 a N".to_string(),
                 camera_movement: None,
+                narration: None,
                 transition_in: None,
                 transition_out: Some(TransitionPlan {
                     type_: "slide".to_string(),
@@ -172,6 +176,7 @@ async fn test_big_o_educational_video() {
                 description: "Laços aninhados executando operações em matriz bidimensional N x N".to_string(),
                 visual_cue: "Grid matricial com iterações em cascata e alta sobrecarga".to_string(),
                 camera_movement: None,
+                narration: None,
                 transition_in: None,
                 transition_out: Some(TransitionPlan {
                     type_: "slide".to_string(),
@@ -198,6 +203,7 @@ async fn test_big_o_educational_video() {
                 description: "Gráfico geral de curvas de complexidade e ranking lado a lado".to_string(),
                 visual_cue: "Gráfico animado com todas as curvas e barras de comparação completas".to_string(),
                 camera_movement: None,
+                narration: None,
                 transition_in: None,
                 transition_out: None,
                 layers: vec![

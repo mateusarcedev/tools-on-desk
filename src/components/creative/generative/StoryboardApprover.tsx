@@ -8,6 +8,7 @@ export interface StoryboardScene {
   title: string;
   durationSec: number;
   scriptText: string;
+  narration?: string | null;
   visualCue: string;
   cameraMovement: string;
   approved: boolean;
@@ -165,9 +166,20 @@ export const StoryboardApprover: React.FC<StoryboardApproverProps> = ({
               </div>
 
               <div style={{ marginTop: 8 }}>
-                <div style={{ fontSize: 12, color: 'var(--fg)', fontStyle: 'italic' }}>
-                  "{scene.scriptText}"
-                </div>
+                {scene.narration !== undefined ? (
+                  <>
+                    <div style={{ fontSize: 10, color: 'var(--mint)', fontWeight: 600, textTransform: 'uppercase' }}>Narração (voz)</div>
+                    <div style={{ fontSize: 12, color: 'var(--fg)', fontStyle: 'italic' }}>
+                      {scene.narration?.trim() ? `“${scene.narration}”` : 'Sem texto de narração revisado para esta cena.'}
+                    </div>
+                    <div style={{ fontSize: 10, color: 'var(--muted)', fontWeight: 600, textTransform: 'uppercase', marginTop: 8 }}>Texto na tela</div>
+                    <div style={{ fontSize: 12, color: 'var(--fg-dim)' }}>{scene.scriptText || 'Sem texto na tela.'}</div>
+                  </>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--fg)', fontStyle: 'italic' }}>
+                    “{scene.scriptText}”
+                  </div>
+                )}
                 <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
                   <strong>Ação Visual:</strong> {scene.visualCue}
                 </div>

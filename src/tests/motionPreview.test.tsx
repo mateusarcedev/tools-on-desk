@@ -117,7 +117,7 @@ describe('MotionPlayer engine preview', () => {
     const calls: Array<Record<string, number>> = [];
     const win = frame.contentWindow as unknown as Record<string, unknown>;
     win.__MOTION_READY__ = Promise.resolve();
-    win.__onFrame__ = async (state: Record<string, number>) => { calls.push(state); };
+    win.__onFrame__ = async (state: Record<string, number>) => { calls.push(state); win.__MOTION_STATE__ = state; };
     await act(async () => { fireEvent.load(frame); await Promise.resolve(); });
     return { frame, calls };
   }
@@ -141,6 +141,24 @@ describe('MotionPlayer engine preview', () => {
     // The last frame is clamped inside the timeline.
     await act(async () => { fireEvent.change(slider, { target: { value: '2' } }); });
     await waitFor(() => expect(calls.at(-1)).toMatchObject({ frame: 49 }));
+  });
+
+  it('keeps the authored preview pending until a real first-frame handshake and surfaces runtime errors', async () => {
+    vi.spyOn(TauriService, 'getMotionPreview').mockResolvedValue(preview);
+    const pkg = { schema: 'toolsondesk-authored@1', title: 'Teste', width: 640, height: 360, fps: 25, duration_sec: 2, background: '#000000', styles: '', markup: '<div></div>', script: 'function onFrame(t) {}' };
+    render(<MotionPlayer composition={composition([])} authoredJson={JSON.stringify(pkg)} />);
+    const frame = (await screen.findByTestId('motion-engine-frame', {}, { timeout: 3000 })) as HTMLIFrameElement;
+    expect(screen.getByTestId('motion-preview-pending')).toHaveTextContent(/Aguardando a primeira composição/);
+    expect(screen.queryByText(/Prévia fiel/)).not.toBeInTheDocument();
+
+    await act(async () => {
+      window.dispatchEvent(new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { type: 'motion-error', phase: 'initialization', message: 'WebKit não executou onFrame' },
+      }));
+    });
+    expect(await screen.findByTestId('motion-preview-authoring-error')).toHaveTextContent('WebKit não executou onFrame');
+    expect(screen.queryByText(/Prévia aproximada/)).not.toBeInTheDocument();
   });
 
   it('shows the structured reason and the approximate canvas when the engine cannot build the page', async () => {

@@ -388,7 +388,10 @@ pub fn import_creative_asset(
     let (asset_type, mime) = match ext.as_str() {
         "png" | "jpg" | "jpeg" | "webp" | "svg" => ("image", format!("image/{}", ext)),
         "mp4" | "webm" | "mov" | "mkv" => ("video", format!("video/{}", ext)),
-        "mp3" | "wav" | "aac" | "flac" | "ogg" => ("audio", format!("audio/{}", ext)),
+        "mp3" | "wav" | "aac" | "m4a" | "flac" | "ogg" => (
+            "audio",
+            if ext == "m4a" { "audio/mp4".into() } else { format!("audio/{ext}") },
+        ),
         "ttf" | "otf" | "woff2" => ("font", "font/ttf".into()),
         _ => ("other", "application/octet-stream".into()),
     };
@@ -469,6 +472,13 @@ pub async fn render_motion_project(
     task_mgr.submit_task(task, TaskJob::MotionRender(options))?;
     let _ = db;
     Ok(task_id)
+}
+
+/// Returns the authored source saved with the project or recovered from its latest completed
+/// render run. A cancelled or failed run is never used as recovery input.
+#[tauri::command]
+pub fn get_motion_authored_package(project_id: String) -> Result<Option<serde_json::Value>, AppError> {
+    MotionStudioManager::recover_saved_authored_package(&project_id)
 }
 
 /// Preview page for a composition: the same HTML the exporter renders (see `MotionPreview`).

@@ -130,7 +130,7 @@ export const PlanReviewPanel: React.FC<PlanReviewPanelProps> = ({ plan, model, o
   const importFor = async (p: AssetPendency) => {
     setBusy(true);
     try {
-      const ext = p.required_kind === 'audio' ? ['mp3', 'wav', 'aac', 'flac', 'ogg'] : ['png', 'jpg', 'jpeg', 'webp', 'svg'];
+      const ext = p.required_kind === 'audio' ? ['mp3', 'wav', 'aac', 'm4a', 'flac', 'ogg'] : ['png', 'jpg', 'jpeg', 'webp', 'svg'];
       const file = await TauriService.selectFile({ title: `Selecionar ${p.required_kind === 'audio' ? 'áudio' : 'imagem'} para “${p.layer_name}”`, extensions: ext });
       if (!file) return;
       const asset = await TauriService.importCreativeAsset(file);

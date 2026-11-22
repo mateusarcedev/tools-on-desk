@@ -48,6 +48,7 @@ async fn test_manual_plan_with_asset() {
             description: "Logo display".to_string(),
             visual_cue: "Logo display".to_string(),
             camera_movement: None,
+            narration: None,
             layers: vec![
                 toolsondesk_lib::engines::motion_director::LayerPlan {
                     id: "bg".to_string(),

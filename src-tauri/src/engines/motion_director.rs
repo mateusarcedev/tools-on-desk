@@ -82,6 +82,8 @@ pub struct ScenePlan {
     pub start_time: f32,
     pub description: String,
     pub visual_cue: String,
+    #[serde(default)]
+    pub narration: Option<String>,
     pub camera_movement: Option<String>,
     pub layers: Vec<LayerPlan>,
     pub transition_in: Option<TransitionPlan>,
@@ -365,6 +367,8 @@ pub struct AudioPlan {
 pub struct AudioTrackPlan {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_audio_track_kind")]
+    pub kind: String,
     pub asset_path: String,
     pub start_time: f32,
     pub duration_sec: Option<f32>, // None = full asset duration
@@ -372,6 +376,10 @@ pub struct AudioTrackPlan {
     pub fade_in_sec: f32,
     pub fade_out_sec: f32,
     pub loop_audio: bool,
+}
+
+fn default_audio_track_kind() -> String {
+    "music".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -516,6 +524,7 @@ OUTPUT FORMAT: You MUST return ONLY valid JSON matching this exact schema:
       "start_time": number,
       "description": "string",
       "visual_cue": "string",
+      "narration": "string|null (spoken voice-over; keep distinct from on-screen text)",
       "camera_movement": "string|null",
       "layers": [
         {{
@@ -565,7 +574,7 @@ OUTPUT FORMAT: You MUST return ONLY valid JSON matching this exact schema:
   ],
   "audio": {{
     "tracks": [
-      {{"id": "string", "name": "string", "asset_path": "string", "start_time": number, "duration_sec": number|null, "volume": number, "fade_in_sec": number, "fade_out_sec": number, "loop_audio": boolean}}, ...
+      {{"id": "string", "name": "string", "kind": "narration|music|sfx", "asset_path": "string", "start_time": number, "duration_sec": number|null, "volume": number, "fade_in_sec": number, "fade_out_sec": number, "loop_audio": boolean}}, ...
     ],
     "master_volume": number
   }}|null,
@@ -590,6 +599,9 @@ FIDELITY TO THE BRIEFING (mandatory):
   testimonials. If the briefing does not give an offer, do not create one.
 - When information is missing, use neutral copy (brand name, the user's own words, a generic call to
   action without promises) and list what is missing in brief_fidelity.open_questions.
+- Keep spoken narration, on-screen text, visual directions, music, and sound effects as separate
+  fields. For an explainer, write a complete spoken explanation, not a list of headings; narration
+  must remain reviewable per scene and must not add unsupported facts.
 - Every creative choice that is not in the briefing (palette, slogan, tone) goes to
   brief_fidelity.suggestions. Copy each briefing fact you used into brief_fidelity.facts_used.
 
@@ -935,6 +947,7 @@ Generate a professional motion design plan now."#,
                 start_time: current_time,
                 description: config.description.clone(),
                 visual_cue: config.visual_cue.clone(),
+                narration: None,
                 camera_movement: config.camera_movement.clone(),
                 layers,
                 transition_in: if idx == 0 {
@@ -1886,37 +1899,26 @@ Generate a professional motion design plan now."#,
                 }
             })
             .collect();
-        let audio_track = plan.audio.as_ref().and_then(|a| {
-            let track = a.tracks.first()?;
-            if a.tracks.len() > 1 {
-                f.note(
-                    "audio",
-                    &track.id,
-                    "múltiplas faixas de áudio",
-                    "unsupported",
-                    "A exportação mixa apenas a primeira faixa.",
-                );
-            }
-            if track.fade_in_sec > 0.0 || track.fade_out_sec > 0.0 || track.start_time > 0.0 {
-                f.note(
-                    "audio",
-                    &track.id,
-                    "fade/offset de áudio",
-                    "unsupported",
-                    "Fade e início deslocado do áudio ainda não são aplicados na exportação.",
-                );
-            }
-            // Effective gain = track × master, applied by the managed FFmpeg at export.
-            let gain = track.volume * a.master_volume;
-            Some(MotionAudioTrack {
+        let convert_audio = |track: &AudioTrackPlan, master_volume: f32| {
+            let gain = track.volume * master_volume;
+            MotionAudioTrack {
+                kind: track.kind.clone(),
                 file_path: track.asset_path.clone(),
-                volume: if gain.is_finite() {
-                    gain.clamp(0.0, 1.0)
-                } else {
-                    1.0
-                },
+                volume: if gain.is_finite() { gain.clamp(0.0, 1.0) } else { 1.0 },
                 loop_audio: track.loop_audio,
-            })
+                start_time: track.start_time,
+                duration_sec: track.duration_sec,
+                fade_in_sec: track.fade_in_sec,
+                fade_out_sec: track.fade_out_sec,
+            }
+        };
+        let audio_track = plan.audio.as_ref().and_then(|audio| {
+            audio.tracks.first().map(|track| convert_audio(track, audio.master_volume))
+        });
+        let audio_tracks = plan.audio.as_ref().map_or_else(Vec::new, |audio| {
+            audio.tracks.iter().skip(1)
+                .map(|track| convert_audio(track, audio.master_volume))
+                .collect()
         });
         MotionComposition {
             id: format!("motion-{}", uuid::Uuid::new_v4().simple()),
@@ -1928,6 +1930,7 @@ Generate a professional motion design plan now."#,
             background_color: plan.project.background_color.clone(),
             scenes,
             audio_track,
+            audio_tracks,
             fidelity: f.notes,
         }
     }

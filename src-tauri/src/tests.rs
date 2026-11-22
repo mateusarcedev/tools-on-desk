@@ -1509,6 +1509,7 @@ mod tests {
             background_color: "#0B0F10".into(),
             scenes: vec![],
             audio_track: None,
+            audio_tracks: vec![],
             fidelity: vec![],
         };
         let comp_json = serde_json::to_string(&comp).unwrap();
@@ -1620,6 +1621,7 @@ mod tests {
                 camera: None,
             }],
             audio_track: None,
+            audio_tracks: vec![],
             fidelity: vec![],
         };
 
@@ -1911,6 +1913,7 @@ mod tests {
         let source = MotionProjectSource {
             schema_version: 1,
             briefing: "Vídeo Big O educativo".into(),
+            original_prompt: Some("Explique Big O".into()),
             storyboard: vec![MotionStoryboardScene {
                 id: "scene-1".into(),
                 title: "Abertura".into(),
@@ -1929,6 +1932,7 @@ mod tests {
                 background_color: "#0B0F10".into(),
                 scenes: vec![],
                 audio_track: None,
+                audio_tracks: vec![],
                 fidelity: vec![],
             },
             assets: vec![MotionSourceAsset {
@@ -1944,6 +1948,10 @@ mod tests {
                 model: Some("authenticated-session".into()),
                 skill: "explainer-motion".into(),
             },
+            authored: Some(serde_json::json!({
+                "schema": "toolsondesk-authored@1",
+                "title": "Explicação de Big O",
+            })),
         };
 
         let encoded = serde_json::to_string(&source).unwrap();
@@ -1956,6 +1964,8 @@ mod tests {
         assert_eq!(decoded.scene_graph.id, "big-o");
         assert_eq!(decoded.assets[0].sha256.len(), 64);
         assert_eq!(decoded.agent.skill, "explainer-motion");
+        assert_eq!(decoded.original_prompt.as_deref(), Some("Explique Big O"));
+        assert_eq!(decoded.authored.as_ref().unwrap()["title"], "Explicação de Big O");
     }
 
     #[tokio::test]

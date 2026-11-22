@@ -133,6 +133,7 @@ pub fn run() {
             commands::import_creative_asset,
             commands::delete_creative_asset,
             commands::render_motion_project,
+            commands::get_motion_authored_package,
             commands::motion_preview_html,
             commands::validate_motion_composition,
             commands::critique_motion_composition,

@@ -53,6 +53,7 @@ pub struct AuthoredGeneration {
     pub producer_skill: String,
     pub skills_used: Vec<String>,
     pub agent_id: String,
+    pub model: Option<String>,
 }
 
 pub fn build_producer_prompt(
@@ -159,6 +160,7 @@ pub async fn generate(
         producer_skill: producer.into(),
         skills_used,
         agent_id: agent_id.into(),
+        model: briefing.agent_model.clone(),
     })
 }
 

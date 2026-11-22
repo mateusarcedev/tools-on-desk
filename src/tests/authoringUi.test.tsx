@@ -85,7 +85,7 @@ describe('AuthoredPanel', () => {
     expect(gen).not.toHaveBeenCalled();
     confirm.mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: /Gerar composição autoral/ }));
-    await waitFor(() => expect(onPackage).toHaveBeenCalledWith(PKG, { agent: 'claude_code', skills: [] }));
+    await waitFor(() => expect(onPackage).toHaveBeenCalledWith(PKG, { agent: 'claude_code', model: null, skills: [] }));
   });
 
   it('the homologation example loads without any agent', async () => {

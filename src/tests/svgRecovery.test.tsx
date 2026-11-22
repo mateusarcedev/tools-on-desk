@@ -152,6 +152,26 @@ describe('reopening a saved project after a failure', () => {
     expect(opened.composition.scenes[0].layers[0].content).toBe(S1_GRID_TEXT);
   });
 
+  it('restores an authored package and the exact original prompt from the saved source', () => {
+    const comp = composition();
+    const authored = {
+      schema: 'toolsondesk-authored@1', title: 'Explainer', width: 1080, height: 1920, fps: 30,
+      duration_sec: 30, background: '#0A1018', markup: '<main>Zona Franca</main>', styles: '',
+      script: 'function onFrame() {}', scenes: [], producer_skill: 'explainer-motion',
+    };
+    const opened = openMotionProject(project(JSON.stringify({
+      schema_version: 1,
+      briefing: 'Tipo: explainer\n\nEstilo: Editorial\n\nBriefing combinado',
+      original_prompt: 'Faça um vídeo sobre a Zona Franca',
+      scene_graph: comp,
+      authored,
+      agent: { id: 'codex', name: 'Codex', model: null, skill: 'explainer-motion' },
+    })));
+
+    expect((opened as unknown as { authored?: unknown }).authored).toEqual(authored);
+    expect(opened.briefing).toBe('Faça um vídeo sobre a Zona Franca');
+  });
+
   it('corrupted or empty project data raises a clear error and changes nothing', () => {
     expect(() => openMotionProject(project('{oops'))).toThrow(/corrompidos/);
     expect(() => openMotionProject(project('{}'))).toThrow(/ainda não tem uma composição/);

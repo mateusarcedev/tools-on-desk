@@ -878,7 +878,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_gain_and_loop_and_fade_note() {
+    fn audio_gain_loop_and_fade_are_preserved() {
         let p = plan(
             serde_json::json!([scene(
                 "s1",
@@ -892,11 +892,8 @@ mod tests {
         let a = c.audio_track.unwrap();
         assert!((a.volume - 0.4).abs() < 1e-6);
         assert!(a.loop_audio);
-        assert!(
-            c.fidelity
-                .iter()
-                .any(|n| n.scope == "audio" && n.status == "unsupported")
-        );
+        assert_eq!(a.fade_in_sec, 1.0);
+        assert!(c.fidelity.iter().all(|n| n.scope != "audio" || n.status != "unsupported"));
     }
 
     #[test]

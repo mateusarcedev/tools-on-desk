@@ -75,6 +75,9 @@ nodeTest('the app writes the document: CSP first, assets embedded, script closed
     const preview = await buildAuthoredHtml(base(), { ...opts, preview: true });
     assert.match(preview.html, /e\.source!==window\.parent/);
     assert.match(preview.html, /type:'motion-ready'/);
+    assert.match(preview.html, /type:'motion-error'/, 'initialization failures reach the desktop host');
+    assert.match(preview.html, /window\.__MOTION_READY__\.then[\s\S]*?\.catch/);
+    assert.match(preview.html, /requestId/);
     assert.doesNotMatch(html, /motion-seek/, 'export page has no message bridge');
   } finally { await rm(work, { recursive: true, force: true }); }
 });

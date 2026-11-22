@@ -312,10 +312,14 @@ pub struct OpenCodeStatus {
 pub struct MotionProjectSource {
     pub schema_version: u32,
     pub briefing: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_prompt: Option<String>,
     pub storyboard: Vec<MotionStoryboardScene>,
     pub scene_graph: MotionComposition,
     pub assets: Vec<MotionSourceAsset>,
     pub agent: MotionAgentSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authored: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -356,6 +360,8 @@ pub struct MotionComposition {
     pub background_color: String,
     pub scenes: Vec<MotionScene>,
     pub audio_track: Option<MotionAudioTrack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio_tracks: Vec<MotionAudioTrack>,
     /// How each creative instruction of the plan was handled (realized / approximated /
     /// unsupported). Unsupported instructions are listed here, never silently dropped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -511,9 +517,23 @@ pub struct MotionAnimation {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MotionAudioTrack {
+    #[serde(default = "default_motion_audio_kind")]
+    pub kind: String,
     pub file_path: String,
     pub volume: f32,
     pub loop_audio: bool,
+    #[serde(default)]
+    pub start_time: f32,
+    #[serde(default)]
+    pub duration_sec: Option<f32>,
+    #[serde(default)]
+    pub fade_in_sec: f32,
+    #[serde(default)]
+    pub fade_out_sec: f32,
+}
+
+fn default_motion_audio_kind() -> String {
+    "music".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

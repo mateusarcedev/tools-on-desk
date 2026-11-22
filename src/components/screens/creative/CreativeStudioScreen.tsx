@@ -5,6 +5,7 @@ import {
   CreativeSkill,
   CreativeStudioTab,
   CreativeTemplate,
+  AuthoredPackage,
   NvidiaImageGenOptions,
   NvidiaImageGenResult,
   NvidiaKeyStatus,
@@ -1312,10 +1313,19 @@ export const CreativeStudioScreen: React.FC = () => {
                         variant="secondary"
                         size="sm"
                         style={{ width: '100%' }}
-                        onClick={() => {
+                        onClick={async () => {
                           if (p.project_type === 'motion') {
                             try {
-                              setOpenedMotion(openMotionProject(p));
+                              let recoveredAuthored: AuthoredPackage | null = null;
+                              try {
+                                const savedSource = JSON.parse(p.data_json || '{}');
+                                if (!savedSource?.authored) {
+                                  recoveredAuthored = await TauriService.getMotionAuthoredPackage(p.id);
+                                }
+                              } catch {
+                                // openMotionProject below reports corrupt project JSON clearly.
+                              }
+                              setOpenedMotion(openMotionProject(p, recoveredAuthored));
                               setProjectOpenError(null);
                             } catch (e: any) {
                               setProjectOpenError(String(e?.message || e));

@@ -939,6 +939,12 @@ export const TauriService = {
     return await invoke<CreativeProject | null>('get_creative_project', { id });
   },
 
+  /** Recover the authored package preserved beside completed MOTION render runs. */
+  async getMotionAuthoredPackage(projectId: string): Promise<AuthoredPackage | null> {
+    if (!isTauri()) return null;
+    return await invoke<AuthoredPackage | null>('get_motion_authored_package', { projectId });
+  },
+
   async listCreativeProjects(projectType?: string): Promise<CreativeProject[]> {
     if (!isTauri()) return [];
     return await invoke<CreativeProject[]>('list_creative_projects', { projectType });
