@@ -73,7 +73,7 @@ Uma alternativa local futura é avaliar Piper com voz PT-BR. O motor Piper é GP
 
 ## Teste manual solicitado
 
-O aplicativo será iniciado pelo `npm run tauri dev` no WSLg, usando o runtime Tauri/WebKitGTK instalado. Reabrir `Zona Franca de Manaus — impacto` e procurar um frame reconhecidamente composto. Na timeline, comparar o preview e o frame correspondente do MP4 em:
+O aplicativo está aberto no WSLg por `GDK_BACKEND=x11 npm run tauri dev`; a janela `ToolsOnDesk` foi confirmada na árvore X11 com 1200×800. O backend X11 roda sob WSLg/XWayland e continua usando Tauri/WebKitGTK, não Chromium. O console emitiu avisos EGL/DRI3 de aceleração gráfica, sem encerrar o processo. Reabrir `Zona Franca de Manaus — impacto` e procurar um frame reconhecidamente composto. Na timeline, comparar o preview e o frame correspondente do MP4 em:
 
 | Posição da timeline | Frame CFR mais próximo em 30 fps |
 |---:|---:|
