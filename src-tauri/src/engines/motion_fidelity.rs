@@ -388,6 +388,99 @@ pub struct AssetPendency {
     pub required_kind: String,
     pub requested_asset_id: Option<String>,
     pub reason: String,
+    /// For an `svg` pendency: deterministic generator inferred from the layer (user confirms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_generator: Option<String>,
+}
+
+/// Deterministic SVG generators implemented by the MOTION adapter (`generateSvg`).
+pub const SVG_GENERATORS: [&str; 5] = [
+    "perspective_grid",
+    "line_grid",
+    "dot_grid",
+    "particle_field",
+    "orbit_rings",
+];
+
+/// Cheap shape check of the inline-SVG contract (the adapter + Core remain the authority).
+pub fn svg_contract_problem(layer: &crate::engines::motion_director::LayerPlan) -> Option<String> {
+    if let Some(spec) = layer
+        .component_data
+        .as_ref()
+        .and_then(|d| d.get("svg_generator"))
+    {
+        let kind = spec.get("kind").and_then(|k| k.as_str()).unwrap_or("");
+        return (!SVG_GENERATORS.contains(&kind))
+            .then(|| format!("gerador SVG \"{kind}\" inexistente"));
+    }
+    let text = layer.content.trim_start_matches('\u{feff}').trim();
+    let lower = text.to_lowercase();
+    if text.is_empty() {
+        return Some("a camada SVG não tem conteúdo, asset aprovado nem gerador".into());
+    }
+    if text.starts_with("```") || lower.contains("```svg") {
+        return Some("o conteúdo é um bloco Markdown, não um documento SVG".into());
+    }
+    if lower.starts_with("data:") {
+        return Some("data URI não é aceita como SVG inline; importe o arquivo como asset".into());
+    }
+    if lower.starts_with("&lt;") {
+        return Some("o SVG está escapado como entidades (&lt;svg…)".into());
+    }
+    let body = if lower.starts_with("<?xml") {
+        text.find("?>")
+            .map(|i| text[i + 2..].trim_start())
+            .unwrap_or("")
+    } else {
+        text
+    };
+    if !body.to_lowercase().starts_with("<svg") {
+        return Some(if text.contains('<') {
+            "há conteúdo antes da tag raiz <svg>".into()
+        } else {
+            "o conteúdo é uma descrição em texto, não SVG".into()
+        });
+    }
+    if !lower.trim_end().ends_with("</svg>") {
+        return Some("o documento SVG está truncado (não termina em </svg>)".into());
+    }
+    None
+}
+
+/// Generator suggested from the layer name/description; the user confirms the replacement.
+pub fn suggest_svg_generator(layer: &crate::engines::motion_director::LayerPlan) -> String {
+    suggest_svg_generator_for(&layer.name, &layer.content)
+}
+
+pub fn suggest_svg_generator_for(name: &str, content: &str) -> String {
+    let t = format!("{name} {content}").to_lowercase();
+    if t.contains("orbit")
+        || t.contains("órbita")
+        || t.contains("orbita")
+        || t.contains("ellip")
+        || t.contains("elíps")
+    {
+        "orbit_rings"
+    } else if t.contains("particle")
+        || t.contains("partícula")
+        || t.contains("particula")
+        || t.contains("star")
+        || t.contains("estrela")
+    {
+        "particle_field"
+    } else if t.contains("perspective")
+        || t.contains("perspectiva")
+        || t.contains("floor")
+        || t.contains("piso")
+        || (t.contains("grid") && t.contains("3d"))
+    {
+        "perspective_grid"
+    } else if t.contains("dot") || t.contains("ponto") {
+        "dot_grid"
+    } else {
+        "line_grid"
+    }
+    .into()
 }
 
 fn needs_image(layer: &crate::engines::motion_director::LayerPlan) -> bool {
@@ -414,7 +507,22 @@ pub fn audit_plan_assets(
                     required_kind: "video".into(),
                     requested_asset_id: layer.asset_id.clone(),
                     reason: "Camadas de vídeo ainda não são renderizadas pelo MOTION adapter; remova a camada ou troque por uma imagem aprovada.".into(),
+                    suggested_generator: None,
                 });
+                continue;
+            }
+            if matches!(layer.layer_type, LayerType::Svg) && layer.asset_id.is_none() {
+                if let Some(reason) = svg_contract_problem(layer) {
+                    pending.push(AssetPendency {
+                        scene_id: Some(scene.id.clone()),
+                        layer_id: Some(layer.id.clone()),
+                        layer_name: layer.name.clone(),
+                        required_kind: "svg".into(),
+                        requested_asset_id: None,
+                        reason: format!("SVG inválido: {reason}."),
+                        suggested_generator: Some(suggest_svg_generator(layer)),
+                    });
+                }
                 continue;
             }
             if !needs_image(layer) {
@@ -452,6 +560,7 @@ pub fn audit_plan_assets(
                     required_kind: "image".into(),
                     requested_asset_id: layer.asset_id.clone(),
                     reason,
+                    suggested_generator: None,
                 });
             }
         }
@@ -471,6 +580,7 @@ pub fn audit_plan_assets(
                     required_kind: "audio".into(),
                     requested_asset_id: Some(track.asset_path.clone()),
                     reason: "A faixa de áudio não corresponde a um áudio aprovado.".into(),
+                    suggested_generator: None,
                 });
             }
         }
@@ -899,5 +1009,97 @@ mod tests {
             json["scenes"][0].get("camera").is_none(),
             "absent features are not serialized"
         );
+    }
+}
+
+#[cfg(test)]
+mod svg_contract_tests {
+    use super::*;
+
+    fn svg_layer(
+        content: &str,
+        data: Option<serde_json::Value>,
+    ) -> crate::engines::motion_director::LayerPlan {
+        serde_json::from_value(serde_json::json!({
+            "id": "s1_grid", "layer_type": "svg", "name": "Grid 3D em perspectiva", "content": content, "asset_id": null,
+            "start_time": 0.0, "duration_sec": 3.0,
+            "transform": {"x": 0.5, "y": 0.78, "width": 1.4, "height": 0.4, "rotation": 0.0, "scale": 1.0, "opacity": 0.35, "anchor_x": 0.5, "anchor_y": 0.5},
+            "style": {"color": "#00D1FF"}, "animation": null, "z_index": 1, "component_data": data
+        }))
+        .unwrap()
+    }
+
+    /// Reduced fixture of the real failing layer: the planner wrote a description, not SVG.
+    const REAL_S1_GRID: &str = "Perspective neon grid floor: thin cyan lines receding to a central vanishing point, fading toward the horizon";
+
+    #[test]
+    fn real_s1_grid_payload_is_rejected_with_a_precise_reason() {
+        let l = svg_layer(REAL_S1_GRID, None);
+        assert_eq!(
+            svg_contract_problem(&l).as_deref(),
+            Some("o conteúdo é uma descrição em texto, não SVG")
+        );
+        assert_eq!(suggest_svg_generator(&l), "perspective_grid");
+    }
+
+    #[test]
+    fn contract_shapes() {
+        let ok = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M0 0L10 10'/></svg>";
+        assert!(svg_contract_problem(&svg_layer(ok, None)).is_none());
+        assert!(
+            svg_contract_problem(&svg_layer(
+                &format!("\u{feff}  <?xml version='1.0'?>{ok}\n"),
+                None
+            ))
+            .is_none()
+        );
+        for (content, needle) in [
+            ("", "não tem conteúdo"),
+            (&format!("```svg\n{ok}\n```") as &str, "Markdown"),
+            ("data:image/svg+xml;base64,PHN2Zz4=", "data URI"),
+            ("&lt;svg viewBox='0 0 1 1'&gt;&lt;/svg&gt;", "escapado"),
+            (
+                &format!("Aqui está o SVG: {ok}") as &str,
+                "antes da tag raiz",
+            ),
+            (
+                "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'><path d='M0",
+                "truncado",
+            ),
+        ] {
+            let problem = svg_contract_problem(&svg_layer(content, None)).unwrap_or_default();
+            assert!(problem.contains(needle), "{content:?} → {problem}");
+        }
+    }
+
+    #[test]
+    fn generator_spec_is_accepted_only_for_known_kinds() {
+        let good = svg_layer(
+            "",
+            Some(
+                serde_json::json!({"svg_generator": {"kind": "perspective_grid", "color": "#00D1FF"}}),
+            ),
+        );
+        assert!(svg_contract_problem(&good).is_none());
+        let bad = svg_layer(
+            "",
+            Some(serde_json::json!({"svg_generator": {"kind": "hologram"}})),
+        );
+        assert!(svg_contract_problem(&bad).unwrap().contains("hologram"));
+    }
+
+    #[test]
+    fn suggestions_follow_the_description() {
+        assert_eq!(
+            suggest_svg_generator(&svg_layer("Floating particle field: tiny dots", None)),
+            "particle_field"
+        );
+        assert_eq!(
+            suggest_svg_generator(&svg_layer("Two tilted elliptical orbits", None)),
+            "orbit_rings"
+        );
+        let mut neutral = svg_layer("simple background", None);
+        neutral.name = "Fundo".into();
+        assert_eq!(suggest_svg_generator(&neutral), "line_grid");
     }
 }

@@ -79,6 +79,33 @@ pub struct MotionPreview {
     pub diagnostics: Vec<serde_json::Value>,
 }
 
+/// One pre-render problem found by the adapter's `validate` action (same rules as preview/export).
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct MotionValidationIssue {
+    pub code: String,
+    pub message: String,
+    #[serde(default)]
+    pub scene_id: Option<String>,
+    #[serde(default)]
+    pub layer_id: Option<String>,
+    /// generate_svg | replace_with_asset | remove_layer
+    #[serde(default)]
+    pub recovery: Vec<String>,
+    /// Deterministic generator suggested for a broken SVG layer (user confirms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_generator: Option<String>,
+    /// `lucide:<name>` suggested for an icon given without the pack prefix (user confirms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_icon: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, serde::Deserialize, PartialEq)]
+pub struct MotionValidation {
+    /// "PASS" | "FAIL"
+    pub status: String,
+    pub issues: Vec<MotionValidationIssue>,
+}
+
 /// Audio input for the export assembly.
 #[derive(Debug, Clone, Copy)]
 pub struct AudioMix<'a> {
@@ -1306,6 +1333,136 @@ impl MotionStudioManager {
             }
         }
         out
+    }
+
+    /// Validates a composition with the managed adapter + MOTION Core (`validate` action): every
+    /// layer problem is collected with its code, layer and recovery. Nothing is rendered; the
+    /// preview and the export run the same checks, so a composition that passes here passes there.
+    pub async fn validate_composition(
+        options: &RenderMotionOptions,
+        db: &Db,
+    ) -> AppResult<MotionValidation> {
+        let composition = match Self::validate_options(options) {
+            Ok(c) => c,
+            Err(error) => {
+                return Ok(MotionValidation {
+                    status: "FAIL".into(),
+                    issues: vec![MotionValidationIssue {
+                        code: "INVALID_COMPOSITION".into(),
+                        message: error.to_string(),
+                        scene_id: None,
+                        layer_id: None,
+                        recovery: vec![],
+                        suggested_generator: None,
+                        suggested_icon: None,
+                    }],
+                });
+            }
+        };
+        if !DependencyManager::is_motion_studio_installed() {
+            return Err(AppError::Dependency(
+                "[MOTION_RUNTIME_UNAVAILABLE] O Motion Studio ainda não foi preparado. Abra o Setup e use \"Preparar Motion Studio\".".into(),
+            ));
+        }
+        let runtime_dir = crate::platform::PathManager::motion_runtime_dir();
+        let node = DependencyManager::motion_node_binary()?;
+        let project_id = options
+            .project_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or("local-motion-project");
+        if !Self::valid_project_id(project_id) {
+            return Err(AppError::InvalidInput(
+                "ID do projeto MOTION inválido.".into(),
+            ));
+        }
+        let root = crate::platform::PathManager::cache_dir().join("motion-validate");
+        fs::create_dir_all(&root)?;
+        let work_dir = root.join(Uuid::new_v4().to_string());
+        let assets_dir = work_dir.join("assets");
+        fs::create_dir_all(&assets_dir)?;
+        let result = async {
+            let source = Self::load_project_source(options, &composition, project_id, db).await?;
+            let mut render_source = source.clone();
+            let registered = db.list_creative_assets(None)?;
+            if let Err(error) = Self::copy_approved_assets(
+                &composition,
+                &mut render_source,
+                &registered,
+                &assets_dir,
+            )
+            .await
+            {
+                return Ok(MotionValidation {
+                    status: "FAIL".into(),
+                    issues: vec![MotionValidationIssue {
+                        code: "ASSET_NOT_MAPPED".into(),
+                        message: error.to_string(),
+                        scene_id: None,
+                        layer_id: None,
+                        recovery: vec!["replace_with_asset".into(), "remove_layer".into()],
+                        suggested_generator: None,
+                        suggested_icon: None,
+                    }],
+                });
+            }
+            let adapter_dir = runtime_dir.join(".toolsondesk-adapter");
+            Self::write_adapter_runtime(&adapter_dir)?;
+            let input_path = work_dir.join("adapter-input.json");
+            let adapter_input = serde_json::json!({
+                "source": render_source.clone(),
+                "assets": render_source.assets.clone(),
+                "asset_roots": [assets_dir.to_string_lossy()],
+            });
+            Self::write_new_file(&input_path, &Self::serialize_json(&adapter_input)?)?;
+            let args = vec![
+                adapter_dir.join("motion_adapter_cli.mjs").into_os_string(),
+                "validate".into(),
+                runtime_dir.as_os_str().to_owned(),
+                input_path.as_os_str().to_owned(),
+            ];
+            let output = Self::run_process(
+                &node,
+                &args,
+                &runtime_dir,
+                None,
+                None,
+                &Arc::new(AtomicBool::new(false)),
+                "validate",
+                |_| {},
+            )
+            .await?;
+            let mut report = output
+                .stdout
+                .iter()
+                .rev()
+                .find_map(|line| serde_json::from_str::<MotionValidation>(line.trim()).ok())
+                .ok_or_else(|| {
+                    AppError::Creative(
+                        "[VALIDATION_ERROR] O validador MOTION não retornou um resultado.".into(),
+                    )
+                })?;
+            for issue in &mut report.issues {
+                if issue.recovery.iter().any(|r| r == "generate_svg") {
+                    if let Some(layer) = composition
+                        .scenes
+                        .iter()
+                        .flat_map(|s| &s.layers)
+                        .find(|l| Some(&l.id) == issue.layer_id.as_ref())
+                    {
+                        issue.suggested_generator =
+                            Some(crate::engines::motion_fidelity::suggest_svg_generator_for(
+                                &layer.name,
+                                &layer.content,
+                            ));
+                    }
+                }
+            }
+            Ok(report)
+        }
+        .await;
+        let _ = fs::remove_dir_all(&work_dir);
+        result
     }
 
     /// The preview page is silent; the audio mix (volume/loop) only exists in the exported MP4.

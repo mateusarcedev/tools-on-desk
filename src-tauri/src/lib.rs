@@ -134,6 +134,7 @@ pub fn run() {
             commands::delete_creative_asset,
             commands::render_motion_project,
             commands::motion_preview_html,
+            commands::validate_motion_composition,
             commands::export_remotion_project,
             commands::list_creative_templates,
             commands::list_agent_engines,

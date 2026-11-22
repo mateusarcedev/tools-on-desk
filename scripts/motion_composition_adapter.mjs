@@ -81,6 +81,130 @@ function normalizeCamera(value, field) {
   return { kind, intensity: finite(value.intensity, 1, `${field}.intensity`, { min: 0, max: 3 }), easing: toCoreEasing(value.easing ?? 'inOutSine', field) };
 }
 
+// ---------------------------------------------------------------------------------------------
+// Inline SVG contract (M17). An `svg` layer is exactly one of:
+//   1. `asset_id` of an approved SVG/image file (resolved like images);
+//   2. `component_data.svg_generator` = { kind, ...params } → deterministic markup built here;
+//   3. `content` = a complete SVG document (`<svg …>…</svg>`, optional BOM/XML declaration).
+// Anything else is rejected with a precise code before reaching the Core, and the Core's strict
+// validator (assertSafeSvg) still runs on every inline SVG, generated ones included.
+// The only normalization is trimming surrounding whitespace / a UTF-8 BOM (unambiguous).
+// ---------------------------------------------------------------------------------------------
+export const MAX_INLINE_SVG_BYTES = 512 * 1024;
+export const SVG_GENERATORS = new Set(['perspective_grid', 'line_grid', 'dot_grid', 'particle_field', 'orbit_rings']);
+
+/** Shape of `content` before any parsing: why it is (not) an SVG document. */
+export function classifySvgContent(raw) {
+  if (typeof raw !== 'string') return { code: 'SVG_MISSING', reason: 'o conteúdo SVG não é texto' };
+  const text = raw.replace(/^﻿/, '').trim();
+  if (!text) return { code: 'SVG_MISSING', reason: 'a camada SVG não tem conteúdo, asset aprovado nem gerador' };
+  if (Buffer.byteLength(text, 'utf8') > MAX_INLINE_SVG_BYTES) return { code: 'SVG_TOO_LARGE', reason: `o SVG inline excede ${MAX_INLINE_SVG_BYTES / 1024} KiB` };
+  if (/^`{3}|^~{3}/.test(text) || /`{3}\s*svg/i.test(text)) return { code: 'SVG_MARKDOWN', reason: 'o conteúdo é um bloco Markdown (```), não um documento SVG' };
+  if (/^data:/i.test(text)) return { code: 'SVG_DATA_URI', reason: 'data URI não é aceita como SVG inline; importe o arquivo como asset aprovado' };
+  if (/^&lt;|^&#0*60;|^&#x0*3c;/i.test(text)) return { code: 'SVG_ESCAPED', reason: 'o SVG está escapado como entidades HTML/XML (&lt;svg…)' };
+  if (/^"?\s*\\?"?</.test(text) && /^"/.test(text)) return { code: 'SVG_ESCAPED', reason: 'o SVG chegou serializado como string JSON' };
+  const prolog = /^(?:<\?xml[^>]*\?>\s*)?(?:<!--[\s\S]*?-->\s*)*/;
+  const body = text.replace(prolog, '');
+  if (!/^<svg[\s>]/i.test(body)) {
+    if (!text.includes('<')) return { code: 'SVG_NOT_MARKUP', reason: `o conteúdo é texto (provavelmente uma descrição), não SVG: começa com "${text.slice(0, 24).replace(/[^\p{L}\p{N} .,:;-]/gu, '?')}…"` };
+    return { code: 'SVG_TEXT_BEFORE_ROOT', reason: 'há conteúdo antes da tag raiz <svg>' };
+  }
+  if (!/<\/svg>\s*$/i.test(body)) return { code: 'SVG_TRUNCATED', reason: 'o documento SVG não termina em </svg> (truncado)' };
+  return { code: null, text };
+}
+
+const num = (v, def, min, max, field) => {
+  const n = v === undefined || v === null ? def : Number(v);
+  const layerId = String(field).split('.svg_generator.')[0];
+  if (!Number.isFinite(n) || n < min || n > max) fail('SVG_GENERATOR_INVALID', `${field} precisa ser um número entre ${min} e ${max}.`, { layerId });
+  return n;
+};
+
+/** Deterministic, validated markup for decorative SVG elements (no free text from an AI). */
+export function generateSvg(spec, layer) {
+  const kind = String(spec?.kind ?? '');
+  if (!SVG_GENERATORS.has(kind)) fail('SVG_GENERATOR_INVALID', `Gerador SVG "${kind || '(vazio)'}" do layer ${layer.id} não existe; use ${[...SVG_GENERATORS].join(', ')}.`, { layerId: layer.id });
+  const f = (k) => `${layer.id}.svg_generator.${k}`;
+  let color;
+  try { color = safeColor(spec.color ?? layer.color, '#15F5BA', f('color')); }
+  catch (error) { fail('SVG_GENERATOR_INVALID', error.message, { layerId: layer.id }); }
+  const vw = 1000;
+  const vh = Math.max(1, Math.round(1000 * (layer.height / Math.max(1e-9, layer.width))));
+  const sw = num(spec.stroke_width, 2, 0.1, 40, f('stroke_width'));
+  const r3 = (n) => Math.round(n * 1000) / 1000;
+  let inner = '';
+  if (kind === 'perspective_grid') {
+    const lines = Math.round(num(spec.lines, 16, 2, 64, f('lines')));
+    const rows = Math.round(num(spec.rows, 10, 2, 64, f('rows')));
+    const horizon = num(spec.horizon, 0, 0, 0.9, f('horizon')) * vh;
+    const vx = vw / 2;
+    for (let i = 0; i <= lines; i++) {
+      const x = (i / lines) * vw * 2 - vw / 2;
+      inner += `<line x1="${r3(vx)}" y1="${r3(horizon)}" x2="${r3(x)}" y2="${vh}"/>`;
+    }
+    for (let j = 1; j <= rows; j++) {
+      const t = (j / rows) ** 2; // denser toward the horizon, like a receding floor
+      const y = horizon + (vh - horizon) * t;
+      inner += `<line x1="0" y1="${r3(y)}" x2="${vw}" y2="${r3(y)}" stroke-opacity="${r3(0.25 + 0.75 * t)}"/>`;
+    }
+  } else if (kind === 'line_grid') {
+    const cols = Math.round(num(spec.cols, 12, 1, 128, f('cols')));
+    const rows = Math.round(num(spec.rows, 8, 1, 128, f('rows')));
+    for (let i = 0; i <= cols; i++) inner += `<line x1="${r3((i / cols) * vw)}" y1="0" x2="${r3((i / cols) * vw)}" y2="${vh}"/>`;
+    for (let j = 0; j <= rows; j++) inner += `<line x1="0" y1="${r3((j / rows) * vh)}" x2="${vw}" y2="${r3((j / rows) * vh)}"/>`;
+  } else if (kind === 'orbit_rings') {
+    const rings = Math.round(num(spec.rings, 2, 1, 8, f('rings')));
+    const tilt = num(spec.tilt, 18, -89, 89, f('tilt'));
+    const cx = vw / 2, cy = vh / 2;
+    for (let i = 0; i < rings; i++) {
+      const k = (i + 1) / rings;
+      const rot = tilt * (i % 2 === 0 ? 1 : -1);
+      inner += `<ellipse cx="${cx}" cy="${r3(cy)}" rx="${r3(vw * 0.48 * k)}" ry="${r3(vh * 0.22 * k)}" transform="rotate(${r3(rot)} ${cx} ${r3(cy)})"/>`;
+    }
+  } else if (kind === 'particle_field') {
+    const count = Math.round(num(spec.count, 60, 1, 400, f('count')));
+    const seed = Math.round(num(spec.seed, 7, 0, 2 ** 31 - 1, f('seed')));
+    const maxR = num(spec.radius, 4, 0.2, 50, f('radius'));
+    // mulberry32: deterministic for a given seed (same picture in preview and export).
+    let a = seed >>> 0;
+    const rnd = () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+    for (let i = 0; i < count; i++) {
+      inner += `<circle cx="${r3(rnd() * vw)}" cy="${r3(rnd() * vh)}" r="${r3(maxR * (0.3 + 0.7 * rnd()))}" fill-opacity="${r3(0.35 + 0.65 * rnd())}"/>`;
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vw} ${vh}"><g fill="${escAttr(color)}">${inner}</g></svg>`;
+  } else {
+    const cols = Math.round(num(spec.cols, 16, 1, 128, f('cols')));
+    const rows = Math.round(num(spec.rows, 10, 1, 128, f('rows')));
+    const radius = num(spec.radius, 3, 0.2, 50, f('radius'));
+    for (let i = 0; i < cols; i++) for (let j = 0; j < rows; j++) {
+      inner += `<circle cx="${r3(((i + 0.5) / cols) * vw)}" cy="${r3(((j + 0.5) / rows) * vh)}" r="${radius}"/>`;
+    }
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vw} ${vh}"><g fill="${escAttr(color)}">${inner}</g></svg>`;
+  }
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${vw} ${vh}"><g stroke="${escAttr(color)}" stroke-width="${sw}" fill="none" stroke-linecap="round">${inner}</g></svg>`;
+}
+
+/** Returns sanitized inline SVG markup for a layer, or throws a structured, layer-specific error. */
+export function resolveInlineSvg(layer, core) {
+  const spec = layer.component_data?.svg_generator;
+  let markup;
+  if (spec) {
+    markup = generateSvg(spec, layer);
+  } else {
+    const shape = classifySvgContent(layer.content);
+    if (shape.code) fail(shape.code, `SVG inválido no layer ${layer.id}: ${shape.reason}.`, { layerId: layer.id });
+    markup = shape.text;
+  }
+  const result = core.validateSvg(markup, { strict: true });
+  if (!result.ok) {
+    const unsafe = result.findings.find((x) => x.severity === 'unsafe');
+    const error = result.findings.find((x) => x.severity === 'error');
+    if (unsafe) fail('UNSAFE_SVG', `O MOTION Core rejeitou o SVG do layer ${layer.id} por segurança: ${unsafe.message}`, { layerId: layer.id });
+    fail('SVG_MALFORMED', `O MOTION Core não conseguiu ler o SVG do layer ${layer.id}: ${error?.message ?? 'SVG inválido'}`, { layerId: layer.id });
+  }
+  return result.svg;
+}
+
 export class MotionCompositionAdapterError extends Error {
   constructor(code, message, details) {
     super(message);
@@ -398,9 +522,10 @@ async function buildLayerMarkup(layer, index, dataUrl, core, composition, manife
     if (dataUrl) {
       body = `<image x="${layer.x}" y="${layer.y}" width="${layer.width}" height="${layer.height}" href="${escAttr(dataUrl)}" preserveAspectRatio="xMidYMid meet" data-motion-image="${escAttr(layer.asset_id ?? layer.id)}"/>`;
     } else {
-      let safeSvg;
-      try { safeSvg = core.assertSafeSvg(layer.content, { strict: true }); }
-      catch (error) { fail('UNSAFE_SVG', `O MOTION Core rejeitou o SVG inline do layer ${layer.id}: ${error.message}`); }
+      const safeSvg = resolveInlineSvg(layer, core);
+      if (layer.component_data?.svg_generator) {
+        manifest.realized.push({ scope: 'layer', id: layer.id, feature: `svg_generator:${layer.component_data.svg_generator.kind}` });
+      }
       const viewBox = safeSvg.match(/<svg\b[^>]*\bviewBox=["']([^"']+)["']/i)?.[1];
       if (!viewBox) fail('INVALID_SVG', `O SVG inline do layer ${layer.id} precisa ter viewBox.`);
       const inner = safeSvg.replace(/^.*?<svg\b[^>]*>/is, '').replace(/<\/svg>\s*$/i, '');
@@ -757,4 +882,84 @@ export async function compositionToMotionHtml(input, options = {}) {
   const html = `<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; font-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline' http://127.0.0.1:*; frame-src data:; connect-src 'none'"><title>${escText(composition.title)}</title>${driveInit}<style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:${escAttr(composition.backgroundColor)}}svg{display:block;width:100vw;height:100vh;font-family:Geist,Arial,sans-serif}iframe{display:block;background:transparent}</style></head><body><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${composition.width} ${composition.height}" role="img" aria-label="${escAttr(composition.title)}" data-motion-composition="${escAttr(composition.id)}"><defs>${defs.join('')}</defs><rect width="${composition.width}" height="${composition.height}" fill="${escAttr(composition.backgroundColor)}"/>${sceneMarkup.join('')}</svg><script>${normalizer}</script><script type="module">${moduleImports}const composition={fps:${composition.fps},totalFrames:${Math.ceil(composition.duration * composition.fps)},duration:${composition.duration}};const timeline=${JSON.stringify(manifest.timeline)};const svgMotion=createSvgMotion(document.querySelector('svg'),timeline);const motionTimelineRuntime=${motionTimelineRuntime.toString()};const runtimeSpec=${JSON.stringify(runtimeSpec)};let motionTimeline=null;const frameMetadata=${JSON.stringify(frameMetadata)};const componentFrames=${JSON.stringify(componentFrames)};window.__MOTION_READY__=Promise.all([document.fonts.ready,...Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(frame=>new Promise(resolve=>{const started=Date.now();const check=()=>{if(typeof frame.contentWindow?.__onFrame__==='function'||Date.now()-started>5000)resolve();else setTimeout(check,10)};check()}))]);window.__onFrame__=async(...args)=>{const state=window.__normalizeMotionFrameArgs(...args);const driver=createMotionDriver({frame:state.frame,time:state.time,fps:state.fps,totalFrames:state.totalFrames,seed:state.seed});svgMotion.seek(state);if(!motionTimeline){await document.fonts.ready;motionTimeline=motionTimelineRuntime(document.querySelector('svg'),runtimeSpec,easings)}motionTimeline.seek(driver.t);for(const scene of document.querySelectorAll('[data-motion-scene]')){const t=driver.t;const active=t>=Number(scene.dataset.sceneStart)&&t<=Number(scene.dataset.sceneEnd);scene.style.visibility=active?'visible':'hidden'}for(const meta of frameMetadata){const group=document.querySelector('[data-motion-layer="'+meta.index+'"]');if(!group)continue;const t=driver.t;const active=t>=meta.sceneStart&&t<=meta.sceneEnd&&t>=meta.layerStart&&t<=meta.layerEnd;group.style.visibility=active?'visible':'hidden'}await Promise.all(Array.from(document.querySelectorAll('[data-motion-component-frame]')).map(async(frame)=>{const child=frame.contentWindow;if(typeof child?.__onFrame__!=='function')throw new Error('MOTION Core component frame callback indisponível.');await child.__onFrame__(state)}));window.__MOTION_STATE__={...state,time:driver.t,components:componentFrames.length}};${initialFrame}</script></body></html>`;
   manifest.sha256 = createHash('sha256').update(html).digest('hex');
   return { html, manifest };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pre-render validation (M17): collects EVERY problem (not just the first) with the layer and a
+// recovery suggestion, using the same normalization, asset resolution, SVG contract and Core
+// validators as preview and export. Nothing is rendered.
+// ---------------------------------------------------------------------------------------------
+const SVG_REPAIRABLE = new Set(['SVG_MISSING', 'SVG_NOT_MARKUP', 'SVG_MARKDOWN', 'SVG_TEXT_BEFORE_ROOT', 'SVG_TRUNCATED', 'SVG_ESCAPED', 'SVG_MALFORMED', 'SVG_TOO_LARGE', 'INVALID_SVG']);
+
+export function recoveryFor(code) {
+  if (SVG_REPAIRABLE.has(code)) return ['generate_svg', 'replace_with_asset', 'remove_layer'];
+  if (code === 'UNSAFE_SVG') return ['generate_svg', 'replace_with_asset', 'remove_layer'];
+  if (code === 'SVG_DATA_URI') return ['replace_with_asset', 'remove_layer'];
+  if (code === 'SVG_GENERATOR_INVALID') return ['generate_svg', 'remove_layer'];
+  if (['ASSET_NOT_MAPPED', 'UNSAFE_ASSET_PATH', 'UNSUPPORTED_ASSET'].includes(code)) return ['replace_with_asset', 'remove_layer'];
+  if (['UNSUPPORTED_COMPONENT', 'INVALID_COMPONENT_CONFIG', 'UNSUPPORTED_LAYER', 'INVALID_ICON'].includes(code)) return ['remove_layer'];
+  return [];
+}
+
+function toIssue(error, sceneId = null, layerId = null) {
+  const code = error?.code && typeof error.code === 'string' ? error.code : 'ADAPTER_ERROR';
+  const issue = {
+    code,
+    message: String(error?.message ?? error),
+    scene_id: sceneId,
+    layer_id: error?.details?.layerId ?? layerId,
+    recovery: recoveryFor(code),
+  };
+  if (error?.details?.suggestedIcon) {
+    issue.suggested_icon = error.details.suggestedIcon;
+    issue.recovery = ['use_suggested_icon', ...issue.recovery];
+  }
+  return issue;
+}
+
+/** Same rule as the export (`lucide:<name>` from the Core pack); suggests the prefixed id when the
+ *  bare name exists in the only available pack (applied only if the user confirms). */
+async function validateIconLayer(layer, core) {
+  const iconSpec = String(layer.component_data?.icon ?? layer.content ?? '');
+  const [prefix, name] = iconSpec.includes(':') ? iconSpec.split(':') : [null, iconSpec];
+  const { packs } = await core.loadIconPacks({ cwd: process.cwd() });
+  const pack = packs.find((candidate) => candidate.prefix === 'lucide');
+  const exists = (n) => { try { core.renderIcon(pack, n, { size: 24 }); return true; } catch { return false; } };
+  if (prefix === 'lucide' && name && pack && exists(name)) return;
+  const suggestion = pack && name && exists(name.trim().toLowerCase()) ? `lucide:${name.trim().toLowerCase()}` : null;
+  fail('INVALID_ICON', `Ícone "${iconSpec}" do layer ${layer.id} inválido; use lucide:<nome>${suggestion ? ` (sugestão: ${suggestion})` : ''}.`, { layerId: layer.id, suggestedIcon: suggestion });
+}
+
+export async function validateComposition(input, options = {}) {
+  let composition;
+  try { composition = normalizeComposition(input); }
+  catch (error) { return { status: 'FAIL', issues: [toIssue(error)] }; }
+  let core;
+  try { core = await loadCore(options.coreRoot); }
+  catch (error) { return { status: 'FAIL', issues: [toIssue(error)] }; }
+  const issues = [];
+  const scratch = { assets: [], components: [], icons: [], diagnostics: [], realized: [] };
+  for (const scene of composition.scenes) {
+    for (const layer of scene.layers) {
+      try {
+        const needsAsset = ['image', 'screenshot'].includes(layer.layer_type) || (layer.layer_type === 'svg' && layer.asset_id) || layer.component_type === 'image-reveal';
+        if (needsAsset) await resolveApprovedAsset(layer, options, core, scratch);
+        if (layer.layer_type === 'svg' && !layer.asset_id) resolveInlineSvg(layer, core);
+        if (layer.layer_type === 'icon') await validateIconLayer(layer, core);
+        if (usesCoreComponent(layer, core, scratch)) {
+          const config = componentConfigFor(layer, composition, core);
+          if (config.component === 'image-reveal') config.src = 'asset:validation';
+          try { core.validateComponentConfig(config); }
+          catch (error) { fail('INVALID_COMPONENT_CONFIG', `O MOTION Core rejeitou a configuração do layer ${layer.id}: ${error.message}`, { layerId: layer.id }); }
+        }
+      } catch (error) {
+        issues.push(toIssue(error, scene.id, layer.id));
+      }
+    }
+  }
+  if (!issues.length) {
+    try { await compositionToMotionHtml(input, options); }
+    catch (error) { issues.push(toIssue(error)); }
+  }
+  return { status: issues.length ? 'FAIL' : 'PASS', issues };
 }

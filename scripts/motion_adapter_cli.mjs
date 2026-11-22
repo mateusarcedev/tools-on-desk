@@ -1,6 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { compositionToMotionHtml } from './motion_composition_adapter.mjs';
+import { compositionToMotionHtml, validateComposition } from './motion_composition_adapter.mjs';
 
 const [action, runtimeRoot, inputPath, outputPath, manifestPath, assetRootPath] = process.argv.slice(2);
 
@@ -15,6 +15,18 @@ if (action === 'composition') {
     input = JSON.parse(await readFile(inputPath, 'utf8'));
     source = input.source ?? input;
     composition = source.scene_graph ?? source.composition ?? source;
+    // Same validation as the `validate` action: report every problem, first one as [CODE].
+    const report = await validateComposition(composition, {
+      coreRoot: runtimeRoot,
+      assetRoot: assetRootPath,
+      assetRoots: input.asset_roots,
+      assets: input.assets ?? source.assets ?? [],
+    });
+    if (report.status !== 'PASS') {
+      const [first, ...rest] = report.issues;
+      process.stderr.write(`[${first.code}] ${first.message}${rest.length ? ` (+${rest.length} outro(s) problema(s))` : ''}\n`);
+      process.exit(1);
+    }
     ({ html, manifest } = await compositionToMotionHtml(composition, {
       coreRoot: runtimeRoot,
       assetRoot: assetRootPath,
@@ -54,11 +66,36 @@ if (action === 'preview') {
       dimensions: manifest.dimensions,
     }) + '\n');
   } catch (error) {
+    let issues = [];
+    try {
+      const input = JSON.parse(await readFile(inputPath, 'utf8'));
+      const source = input.source ?? input;
+      issues = (await validateComposition(source.scene_graph ?? source.composition ?? source, {
+        coreRoot: runtimeRoot, assetRoots: input.asset_roots, assets: input.assets ?? source.assets ?? [],
+      })).issues;
+    } catch { /* keep the original error */ }
     process.stdout.write(JSON.stringify({
       status: 'FAIL', code: error?.code ?? 'PREVIEW_ERROR', message: String(error?.message ?? error),
-      layerId: error?.details?.layerId ?? null,
+      layerId: error?.details?.layerId ?? null, issues,
     }) + '\n');
   }
+  process.exit(0);
+}
+
+if (action === 'validate') {
+  // Pre-render validation: prints {"status": "PASS"|"FAIL", "issues": [...]} and always exits 0.
+  if (!inputPath) throw new Error('validate requer source.json.');
+  let report;
+  try {
+    const input = JSON.parse(await readFile(inputPath, 'utf8'));
+    const source = input.source ?? input;
+    report = await validateComposition(source.scene_graph ?? source.composition ?? source, {
+      coreRoot: runtimeRoot, assetRoots: input.asset_roots, assets: input.assets ?? source.assets ?? [],
+    });
+  } catch (error) {
+    report = { status: 'FAIL', issues: [{ code: error?.code ?? 'ADAPTER_ERROR', message: String(error?.message ?? error), scene_id: null, layer_id: null, recovery: [] }] };
+  }
+  process.stdout.write(JSON.stringify(report) + '\n');
   process.exit(0);
 }
 

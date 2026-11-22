@@ -480,6 +480,15 @@ pub async fn motion_preview_html(
     MotionStudioManager::preview_html(&options, &db).await
 }
 
+/// Pre-render validation (same adapter + Core as preview/export); lists every layer problem.
+#[tauri::command]
+pub async fn validate_motion_composition(
+    db: State<'_, Db>,
+    options: RenderMotionOptions,
+) -> Result<crate::engines::motion_studio::MotionValidation, AppError> {
+    MotionStudioManager::validate_composition(&options, &db).await
+}
+
 #[tauri::command]
 pub fn export_remotion_project(composition_json: String) -> Result<String, AppError> {
     let composition: MotionComposition = serde_json::from_str(&composition_json)

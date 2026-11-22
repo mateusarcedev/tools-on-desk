@@ -609,6 +609,12 @@ RENDERABLE MOTION VOCABULARY (only these are rendered; anything else is reported
 - easing: linear, ease_in, ease_out, ease_in_out, spring, bounce.
 - scene transition_in/out.type: fade, zoom, slide (direction left|right|up|down), wipe (direction).
 - scene camera_movement: push_in, pull_out, pan_left, pan_right, tilt_up, tilt_down, drift, ken_burns, or null.
+- layer_type "svg" (vector decoration): set content to "" and component_data to
+  {{"svg_generator": {{"kind": "perspective_grid|line_grid|dot_grid|particle_field|orbit_rings", "color": "hex color, e.g. 00D1FF prefixed by a hash sign"}}}}
+  (optional numeric params: lines, rows, cols, horizon 0..0.9, stroke_width, radius, count, seed, rings, tilt).
+  Only if you need a custom shape, content may be ONE complete SVG document <svg xmlns='http://www.w3.org/2000/svg' viewBox='…'>…</svg>
+  with no markdown fences, no prose, no data: URI, no <script>, no on* handlers, no external href.
+  NEVER put a description of the picture in content.
 Use them deliberately: kinetic typography for the key message, staggered entrances, a camera move
 per scene, transitions between scenes, exits before the next beat. Avoid static cards.
 
