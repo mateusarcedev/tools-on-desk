@@ -4,7 +4,7 @@ use crate::domain::{
 use crate::engines::ExternalToolManager;
 use crate::error::{AppError, AppResult};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use tokio::process::Command;
@@ -73,12 +73,31 @@ impl DownloadEngine {
             trimmed
         };
 
-        let host = without_proto
-            .split(&['/', ':', '?', '#'][..])
+        // Extract authority (everything before path / query / fragment)
+        let authority = without_proto
+            .split(&['/', '?', '#'][..])
             .next()
             .unwrap_or("")
-            .trim()
-            .to_lowercase();
+            .trim();
+
+        // If credentials are present (user:pass@host), extract host portion after the last '@'
+        let host_port = authority
+            .rsplit_once('@')
+            .map(|(_, hp)| hp)
+            .unwrap_or(authority);
+
+        // Handle IPv6 literal [::1]:port vs host:port
+        let host = if host_port.starts_with('[') {
+            if let Some(end_bracket) = host_port.find(']') {
+                &host_port[1..end_bracket]
+            } else {
+                host_port
+            }
+        } else {
+            host_port.split(':').next().unwrap_or("")
+        }
+        .trim()
+        .to_lowercase();
 
         if host.is_empty() {
             return Err(AppError::InvalidInput(
@@ -89,16 +108,47 @@ impl DownloadEngine {
         // Block loopback, localhost, and local network destinations
         if host == "localhost"
             || host.ends_with(".localhost")
+            || host.ends_with(".local")
             || host == "0.0.0.0"
             || host == "[::1]"
             || host == "::1"
+            || host == "::"
         {
             return Err(AppError::InvalidInput(
                 "Acesso a endereços locais (localhost/loopback) é bloqueado por segurança".into(),
             ));
         }
 
-        // If IP address, ensure not private/link-local/loopback
+        // Detect decimal integer representation of IPs (e.g., 2130706433 = 127.0.0.1)
+        if let Ok(int_ip) = host.parse::<u32>() {
+            let ipv4 = std::net::Ipv4Addr::from(int_ip);
+            if ipv4.is_loopback()
+                || ipv4.is_private()
+                || ipv4.is_link_local()
+                || ipv4.is_broadcast()
+                || ipv4.is_unspecified()
+            {
+                return Err(AppError::InvalidInput(
+                    "Acesso a redes locais ou privadas é bloqueado por segurança".into(),
+                ));
+            }
+        }
+
+        // Check for non-canonical IP formats (octal with leading zero, hexadecimal)
+        if host.contains('.')
+            && host
+                .split('.')
+                .all(|part| part.chars().all(|c| c.is_ascii_hexdigit()))
+        {
+            if host.starts_with("0x") || host.split('.').any(|s| s.starts_with('0') && s.len() > 1)
+            {
+                return Err(AppError::InvalidInput(
+                    "Formatos de IP não canônicos são bloqueados por segurança".into(),
+                ));
+            }
+        }
+
+        // If standard IP address, ensure not private/link-local/loopback
         let clean_ip_str = host.trim_matches('[').trim_matches(']');
         if let Ok(ip) = clean_ip_str.parse::<std::net::IpAddr>() {
             match ip {
@@ -327,7 +377,7 @@ impl DownloadEngine {
         progress_cb: F,
     ) -> AppResult<String>
     where
-        F: Fn(f64) + Send + Sync + 'static,
+        F: Fn(f64, Option<String>) + Send + Sync + 'static,
     {
         Self::validate_url(&options.url)?;
 
@@ -335,13 +385,7 @@ impl DownloadEngine {
 
         let output_dir = match &options.output_dir {
             Some(dir) => PathBuf::from(dir),
-            None => {
-                if let Ok(user_profile) = std::env::var("USERPROFILE") {
-                    Path::new(&user_profile).join("Downloads")
-                } else {
-                    PathBuf::from("downloads")
-                }
-            }
+            None => crate::platform::PathManager::system_download_dir(),
         };
 
         if !output_dir.exists() {
@@ -356,6 +400,7 @@ impl DownloadEngine {
         let mut args: Vec<String> = vec![
             "--newline".to_string(),
             "--no-playlist".to_string(),
+            "-c".to_string(), // Continue/resume downloads
             "--progress-template".to_string(),
             "%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.status)s".to_string(),
             "-o".to_string(),
@@ -398,21 +443,43 @@ impl DownloadEngine {
         let progress_arc = Arc::new(progress_cb);
         let progress_clone = progress_arc.clone();
 
+        let last_error = Arc::new(parking_lot::Mutex::new(None::<String>));
+        let last_error_clone = last_error.clone();
+
         let res = ExternalToolManager::run_with_cancellation(
             &ytdlp_path,
             &args,
             cancel_token,
             move |line| {
+                if line.starts_with("ERROR:") {
+                    *last_error_clone.lock() = Some(line.to_string());
+                }
+
                 if line.contains('|') {
                     let parts: Vec<&str> = line.split('|').collect();
                     if let Some(pct_str) = parts.first() {
                         let clean_pct = pct_str.replace('%', "").trim().to_string();
                         if let Ok(val) = clean_pct.parse::<f64>() {
-                            progress_clone((val / 100.0).clamp(0.0, 0.99));
+                            let speed_info = if parts.len() >= 3 {
+                                let speed = parts[1].trim();
+                                let eta = parts[2].trim();
+                                if !speed.is_empty() && speed != "NA" && speed != "Unknown" {
+                                    if !eta.is_empty() && eta != "NA" && eta != "Unknown" {
+                                        Some(format!("{} · ETA {}", speed, eta))
+                                    } else {
+                                        Some(speed.to_string())
+                                    }
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            progress_clone((val / 100.0).clamp(0.0, 0.99), speed_info);
                         }
                     }
                 } else if line.contains("100%") {
-                    progress_clone(1.0);
+                    progress_clone(1.0, None);
                 }
             },
         )
@@ -420,7 +487,7 @@ impl DownloadEngine {
 
         match res {
             Ok(_) => {
-                progress_arc(1.0);
+                progress_arc(1.0, None);
                 Ok(output_dir.to_string_lossy().to_string())
             }
             Err(e) => {
@@ -437,6 +504,8 @@ impl DownloadEngine {
                             }
                         }
                     }
+                } else if let Some(err_msg) = last_error.lock().take() {
+                    return Err(AppError::Internal(err_msg));
                 }
                 Err(e)
             }

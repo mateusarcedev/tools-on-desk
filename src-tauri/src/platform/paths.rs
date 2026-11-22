@@ -343,23 +343,29 @@ impl PathManager {
     /// Resolves the default download folder for ToolsOnDesk
     pub fn default_download_folder(app: &tauri::AppHandle) -> PathBuf {
         use tauri::Manager;
-        let base = app.path().download_dir().unwrap_or_else(|_| {
-            #[cfg(target_os = "windows")]
-            {
-                if let Ok(user_profile) = env::var("USERPROFILE") {
-                    return PathBuf::from(user_profile).join("Downloads");
-                }
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                if let Ok(home) = env::var("HOME") {
-                    return PathBuf::from(home).join("Downloads");
-                }
-            }
-            PathBuf::from("Downloads")
-        });
+        let base = app
+            .path()
+            .download_dir()
+            .unwrap_or_else(|_| Self::system_download_dir());
 
         base.join("ToolsOnDesk")
+    }
+
+    /// Resolves the user's system download directory across platforms
+    pub fn system_download_dir() -> PathBuf {
+        #[cfg(target_os = "windows")]
+        {
+            if let Ok(user_profile) = env::var("USERPROFILE") {
+                return PathBuf::from(user_profile).join("Downloads");
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            if let Ok(home) = env::var("HOME") {
+                return PathBuf::from(home).join("Downloads");
+            }
+        }
+        Self::app_root_dir().join("downloads")
     }
 
     /// Resolves the default export folder for ToolsOnDesk

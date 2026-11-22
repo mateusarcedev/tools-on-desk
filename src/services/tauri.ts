@@ -337,10 +337,10 @@ export const TauriService = {
     };
   },
 
-  onTaskProgress(callback: (payload: { id: string; progress: number }) => void) {
+  onTaskProgress(callback: (payload: { id: string; progress: number; speed?: string }) => void) {
     if (!isTauri()) return () => {};
     let unlistenFn: (() => void) | null = null;
-    listen<{ id: string; progress: number }>('task-progress', (event) => {
+    listen<{ id: string; progress: number; speed?: string }>('task-progress', (event) => {
       callback(event.payload);
     }).then((unlisten) => {
       unlistenFn = unlisten;

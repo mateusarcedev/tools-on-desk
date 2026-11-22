@@ -289,7 +289,11 @@ export const TaskDrawer: React.FC<TaskDrawerProps> = ({
                         fontWeight: 500,
                       }}
                     >
-                      {t.status === 'processing' ? `${pct}%` : conf.label}
+                      {t.status === 'processing'
+                        ? t.speed
+                          ? `${pct}% · ${t.speed}`
+                          : `${pct}%`
+                        : conf.label}
                     </span>
                   </div>
 

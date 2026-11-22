@@ -102,17 +102,23 @@ impl TaskManager {
                     let app_for_prog = app.clone();
                     let cancel_check = cancel_flag.clone();
 
-                    let progress_cb = move |p: f64| {
+                    let progress_fn = Arc::new(move |p: f64, speed: Option<String>| {
                         let _ = db_for_prog.update_task_progress(&task_id_for_prog, p);
                         if let Some(ref a) = app_for_prog {
                             let _ = a.emit(
                                 "task-progress",
                                 serde_json::json!({
                                     "id": task_id_for_prog,
-                                    "progress": p
+                                    "progress": p,
+                                    "speed": speed,
                                 }),
                             );
                         }
+                    });
+
+                    let p_simple = {
+                        let pf = progress_fn.clone();
+                        move |p: f64| pf(p, None)
                     };
 
                     // Run the actual job
@@ -121,8 +127,12 @@ impl TaskManager {
                             if cancel_check.load(Ordering::SeqCst) {
                                 Err(AppError::Canceled)
                             } else {
+                                let cancel = cancel_check.clone();
+                                let pf = progress_fn.clone();
                                 tauri::async_runtime::spawn_blocking(move || {
-                                    PosterEngine::generate_pdf(&opts, progress_cb)
+                                    PosterEngine::generate_pdf(&opts, Some(cancel), move |p| {
+                                        pf(p, None)
+                                    })
                                 })
                                 .await
                                 .map_err(|e| AppError::Internal(e.to_string()))
@@ -133,8 +143,9 @@ impl TaskManager {
                             if cancel_check.load(Ordering::SeqCst) {
                                 Err(AppError::Canceled)
                             } else {
+                                let pf = p_simple.clone();
                                 tauri::async_runtime::spawn_blocking(move || {
-                                    let res = ImageEngine::convert_batch(&opts, progress_cb)?;
+                                    let res = ImageEngine::convert_batch(&opts, pf)?;
                                     Ok(format!("{} imagens convertidas", res.len()))
                                 })
                                 .await
@@ -146,8 +157,9 @@ impl TaskManager {
                             if cancel_check.load(Ordering::SeqCst) {
                                 Err(AppError::Canceled)
                             } else {
+                                let pf = p_simple.clone();
                                 tauri::async_runtime::spawn_blocking(move || {
-                                    ImageEngine::images_to_pdf(&opts, progress_cb)
+                                    ImageEngine::images_to_pdf(&opts, pf)
                                 })
                                 .await
                                 .map_err(|e| AppError::Internal(e.to_string()))
@@ -155,31 +167,38 @@ impl TaskManager {
                             }
                         }
                         TaskJob::AudioConvert(opts) => {
-                            AudioEngine::convert(&opts, cancel_check.clone(), progress_cb).await
+                            AudioEngine::convert(&opts, cancel_check.clone(), p_simple.clone())
+                                .await
                         }
                         TaskJob::AudioTrim(opts) => {
-                            AudioEngine::trim(&opts, cancel_check.clone(), progress_cb).await
+                            AudioEngine::trim(&opts, cancel_check.clone(), p_simple.clone()).await
                         }
                         TaskJob::VideoConvert(opts) => {
-                            VideoEngine::convert(&opts, cancel_check.clone(), progress_cb).await
+                            VideoEngine::convert(&opts, cancel_check.clone(), p_simple.clone())
+                                .await
                         }
                         TaskJob::VideoCompress(opts) => {
-                            VideoEngine::compress(&opts, cancel_check.clone(), progress_cb).await
+                            VideoEngine::compress(&opts, cancel_check.clone(), p_simple.clone())
+                                .await
                         }
                         TaskJob::VideoTrim(opts) => {
-                            VideoEngine::trim(&opts, cancel_check.clone(), progress_cb).await
+                            VideoEngine::trim(&opts, cancel_check.clone(), p_simple.clone()).await
                         }
                         TaskJob::VideoExtractAudio(opts) => {
                             AudioEngine::extract_audio_from_video(
                                 &opts,
                                 cancel_check.clone(),
-                                progress_cb,
+                                p_simple.clone(),
                             )
                             .await
                         }
                         TaskJob::VideoExtractFrame(opts) => VideoEngine::extract_frame(&opts).await,
                         TaskJob::DownloadMedia(opts) => {
-                            DownloadEngine::download(&opts, cancel_check.clone(), progress_cb).await
+                            let pf = progress_fn.clone();
+                            DownloadEngine::download(&opts, cancel_check.clone(), move |p, spd| {
+                                pf(p, spd)
+                            })
+                            .await
                         }
                         TaskJob::PdfMerge(opts) => {
                             if cancel_check.load(Ordering::SeqCst) {

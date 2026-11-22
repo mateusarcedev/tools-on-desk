@@ -170,9 +170,9 @@ export const App: React.FC = () => {
       setTasks((prev) => [task, ...prev.filter((t) => t.id !== task.id)]);
     });
 
-    const unlisten2 = TauriService.onTaskProgress(({ id, progress }) => {
+    const unlisten2 = TauriService.onTaskProgress(({ id, progress, speed }) => {
       setTasks((prev) =>
-        prev.map((t) => (t.id === id ? { ...t, progress } : t))
+        prev.map((t) => (t.id === id ? { ...t, progress, speed: speed ?? t.speed } : t))
       );
     });
 
