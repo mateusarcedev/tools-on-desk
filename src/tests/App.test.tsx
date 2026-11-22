@@ -12,12 +12,11 @@ describe('ToolsOnDesk App Shell', () => {
     expect(screen.getByText('t/d')).toBeInTheDocument();
   });
 
-  it('renders all sidebar navigation items including Creative Studio', async () => {
+  it('renders all sidebar navigation items', async () => {
     await act(async () => {
       render(<App />);
     });
     expect(screen.getAllByText('Início')[0]).toBeInTheDocument();
-    expect(screen.getAllByText('Creative Studio')[0]).toBeInTheDocument();
     expect(screen.getAllByText('Downloads')[0]).toBeInTheDocument();
     expect(screen.getAllByText('Documentos')[0]).toBeInTheDocument();
     expect(screen.getAllByText('Áudio')[0]).toBeInTheDocument();

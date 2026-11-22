@@ -55,17 +55,17 @@ Este documento define regras obrigatórias de arquitetura, padrões de código, 
    - Previna colisões de arquivos no disco gerando sufixos numéricos (`arquivo (1).ext`).
 6. **Respeito a Direitos Autorais e DRM**:
    - É expressamente proibida qualquer implementação de bypass de DRM ou violação de criptografia de fluxos de mídia.
-7. **Armazenamento Seguro de Credenciais (Vault & NVIDIA Provider — Missão 06)**:
-   - **NUNCA armazene chaves de API em texto puro no SQLite ou em arquivos de preferências legíveis**.
-   - Criptografe credenciais via `SecureVault` utilizando algoritmo com derivação de chave e entropia da máquina local.
-   - **NUNCA emita chaves de API em logs ou saídas IPC**. Aplique sanitização automática por regex (`NVIDIA_KEY_REGEX`) substituindo por `[PROTECTED_NVIDIA_KEY]`.
-8. **Arce Motion Engine & Renderização de Vídeo (Missão 06)**:
-   - Mantenha a renderização primária de Motion Design 100% nativa em Rust e FFmpeg (composição via `drawtext`, `overlay`, `scale`, `fade`).
-   - O player de pré-visualização deve operar a 60 FPS contínuos via Canvas HTML5 sem recarregar o DOM.
-   - A exportação para Remotion (`.tsx`) deve ser estruturada e limpa para desenvolvedores externos, sem forçar dependências de Node.js/Chromium/Puppeteer no usuário final.
-9. **Isolamento de Workspace e OpenCode (Missão 06)**:
-   - Toda execução de binários do OpenCode deve ocorrer com `CREATE_NO_WINDOW = 0x08000000` em um diretório de workspace isolado.
-   - Caso o OpenCode não esteja instalado, utilize o orquestrador nativo em Rust (`orchestrate_rust_fallback`) para garantir funcionamento ininterrupto de todas as ferramentas criativas.
+7. **Armazenamento Seguro de Credenciais e Sanitização**:
+   - Criptografe credenciais via `CredentialStore` utilizando algoritmo com derivação de chave e entropia da máquina local (Windows DPAPI, macOS Keychain, Linux Secret Service).
+   - **NUNCA emita chaves de API ou segredos em logs ou saídas IPC**. Aplique sanitização automática preventiva substituindo padrões sensíveis por máscaras protegidas.
+   - *(Nota histórica: As integrações com provedores de IA como NVIDIA NIM foram descontinuadas na Missão 21).*
+8. **Processamento de Áudio e Vídeo Nativo**:
+   - Mantenha todo o processamento de áudio e vídeo 100% nativo em Rust e FFmpeg gerenciado (conversão de formatos, compressão, corte, extração de faixas e normalização de volume).
+   - O player de áudio/vídeo opera de forma nativa e leve sem dependências desnecessárias.
+   - *(Nota histórica: O Arce Motion Engine experimental e exportação para Remotion foram transferidos para o projeto independente Motion Studio na Missão 21).*
+9. **Isolamento de Processos Externos**:
+   - Toda execução de binários externos (FFmpeg, ffprobe, yt-dlp) deve passar exclusivamente por `ProcessManager` e `ExternalToolManager` com cancelamento limpo e flags seguras (`CREATE_NO_WINDOW = 0x08000000` no Windows; PGID no POSIX).
+   - *(Nota histórica: Motores de agentes locais como OpenCode, Claude Code, Codex e Antigravity foram descontinuados na Missão 21).*
 
 10. **Resolução Centralizada de Caminhos (`PathManager`) e Migração de Dados (Missão 07)**:
    - **NUNCA codifique caminhos absolutos ou strings de diretórios persistentes no código**. Todos os acessos a bancos, pastas de trabalho, projetos, assets, credenciais e binários DEVEM passar pelo `PathManager` (`src-tauri/src/utils/paths.rs`).
@@ -100,6 +100,12 @@ Este documento define regras obrigatórias de arquitetura, padrões de código, 
    - Utilizar `src/services/platform.ts` para formatação de atalhos (`⌘` no macOS, `Ctrl` no Windows/Linux).
    - Manter controles de janela nativos (*Traffic Lights*) à esquerda no macOS e à direita no Windows/Linux.
 
+14. **Restauração do Foco Utilitário e Remoção Definitiva de IA (Missão 21)**:
+   - O **ToolsOnDesk NÃO POSSUI inteligência artificial, agentes locais ou geração de vídeo por IA**.
+   - Toda produção audiovisual orientada por agentes é exclusiva do projeto independente Motion Studio.
+   - O foco absoluto do aplicativo são suas 9 telas utilitárias offline-first: Início, Downloads, Documentos, Áudio, Vídeo, Imagens, Pôsteres, Histórico e Configurações.
+   - Preservar integridade transacional do SQLite sem `DROP TABLE` e manter compatibilidade com diretórios de usuário existentes.
+
 ---
 
 ## 3. Ambiente e Procedimentos de Build
@@ -128,5 +134,5 @@ Este documento define regras obrigatórias de arquitetura, padrões de código, 
     cargo build --release
     ```
 - **Testes Automatizados Obrigatórios**:
-  - Frontend: `pnpm test` (34 testes Vitest em 9 suítes)
-  - Backend: `cargo test` (31 testes nativos)
+  - Frontend: `pnpm test` (38 testes Vitest em 9 suítes)
+  - Backend: `cargo test --lib` (51 testes nativos)

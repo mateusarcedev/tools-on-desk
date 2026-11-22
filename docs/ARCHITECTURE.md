@@ -401,7 +401,7 @@ flowchart TD
     subgraph AppCore ["Core Invariante (Rust)"]
         TaskManager["TaskManager (Fila Única SQLite WAL)"]
         ExtTools["ExternalToolManager"]
-        CreativeEngine["Creative Studio & DocumentEngine"]
+        CoreEngines["Image, Poster, Media & DocumentEngine"]
     end
 
     subgraph PlatformLayer ["Camada PlatformServices (src-tauri/src/platform/)"]
@@ -435,3 +435,20 @@ flowchart TD
 
 ### 8.3 Preparação para Android
 - Desacoplamento completo do núcleo Rust (`domain`, `storage`, `engines`) para reaproveitamento direto via JNI e Tauri Mobile sem alteração nas regras de negócio.
+
+---
+
+## 9. Remoção de Módulos de IA e Restauração do Foco Utilitário (Missão 21)
+
+Na **Missão 21**, foi tomada a decisão estratégica e definitiva de produto: **o ToolsOnDesk não terá funcionalidades de inteligência artificial nem agentes locais**.
+A produção audiovisual assistida por agentes foi transferida integralmente para o repositório independente **Motion Studio**.
+
+### 9.1 Componentes Eliminados do ToolsOnDesk
+- **Interfaces:** Telas de Creative Studio, abas generativas, assistente de briefing, aprovador de storyboard e painéis de motion authoring/critic.
+- **Serviços & Comandos:** Remoção de `commands::creative`, serviços de integração com NVIDIA NIM, integrações com Claude Code, Codex, Antigravity e OpenCode.
+- **Runtimes & Dependências:** Eliminação do runtime MOTION gerenciado, `playwright-core`, headless Chromium e scripts de teste associados.
+- **Navegação Simplificada:** Retorno à matriz de 9 telas utilitárias essenciais com atalhos numéricos diretos `Ctrl 1..9`.
+
+### 9.2 Integridade e Preservação de Dados
+- **Sem DROP TABLE:** As tabelas SQLite legadas (`creative_projects`, `creative_assets`, `creative_generation_history`) permanecem no esquema para garantir compatibilidade retroativa absoluta e integridade do banco de dados existente do usuário em `~/.local/share/ToolsOnDesk`.
+- **Offline-First:** O ToolsOnDesk opera 100% desconectado da internet para todas as suas funções nativas de conversão, recorte, geometria de impressão e manipulação de mídia.

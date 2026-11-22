@@ -353,5 +353,4 @@ impl ImageEngine {
 
         Ok(options.output_pdf.clone())
     }
-
 }
