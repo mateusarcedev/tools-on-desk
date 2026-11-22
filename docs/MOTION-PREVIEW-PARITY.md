@@ -62,10 +62,7 @@ H.264 CRF 18 yuv420p → ffprobe (h264, 640×360, 50 frames, 2.00 s). Preview sc
   error path and the CLI JSON contract).
 * Preview rebuild cost: every (debounced 400 ms) composition change re-runs the adapter and copies
   approved assets; fine for small projects, not optimized for large images.
-* **MOTION's `assembleVideo` / `motion render video` runs `python3`** (stdlib). The M12 claim of
-  "no manual dependencies" is therefore incomplete: the MP4 assembly step needs Python 3 on the user's
-  machine. Either replace that step with the managed FFmpeg (as the parity test does) or bundle Python.
-  Not changed here.
+* ~~MP4 assembly needed `python3`~~ — fixed in M14, see `docs/EXPORT-PIPELINE.md`.
 
 ## Errors the user can tell apart
 
