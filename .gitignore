@@ -18,6 +18,8 @@ target
 src-tauri/target
 release-standalone/
 *.exe
+*.bundle
+dist-windows/
 
 # Editor directories and files
 .vscode/*
