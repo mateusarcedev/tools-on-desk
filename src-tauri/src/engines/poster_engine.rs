@@ -2,6 +2,8 @@ use crate::domain::{PosterOptions, PosterSpec};
 use crate::error::{AppError, AppResult};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
 use std::fs::File;
 use std::io::{BufWriter, Cursor, Write};
@@ -133,6 +135,25 @@ impl PosterEngine {
         let mounted_w_mm = cols as f64 * sw + ov;
         let mounted_h_mm = rows as f64 * sh + ov;
 
+        let win = total_w_mm / 25.4;
+        let hin = total_h_mm / 25.4;
+        let rec_150_w = (win * 150.0).round() as u32;
+        let rec_150_h = (hin * 150.0).round() as u32;
+        let rec_300_w = (win * 300.0).round() as u32;
+        let rec_300_h = (hin * 300.0).round() as u32;
+
+        let dpi_assessment = if dpi < 75 {
+            "Densidade muito baixa (ideal para visualização a mais de 3 metros)".to_string()
+        } else if dpi < 100 {
+            "Baixa densidade (ideal para visualização a mais de 2 metros)".to_string()
+        } else if dpi < 150 {
+            "Média densidade (bom para pôsteres vistos a ~1 metro)".to_string()
+        } else if dpi < 250 {
+            "Alta resolução (excelente nitidez a média distância)".to_string()
+        } else {
+            "Qualidade fotográfica / gráfica (300+ DPI)".to_string()
+        };
+
         Ok(PosterSpec {
             paper_w_mm: pw,
             paper_h_mm: ph,
@@ -151,6 +172,9 @@ impl PosterEngine {
             mounted_w_cm: Some(mounted_w_mm / 10.0),
             mounted_h_cm: Some(mounted_h_mm / 10.0),
             human_height_cm: Some(person_h_cm),
+            recommended_res_150_dpi: Some(format!("{}×{} px", rec_150_w, rec_150_h)),
+            recommended_res_300_dpi: Some(format!("{}×{} px", rec_300_w, rec_300_h)),
+            dpi_assessment: Some(dpi_assessment),
         })
     }
 
@@ -644,13 +668,29 @@ impl PosterEngine {
 
                 let cropped = processed_img.crop_imm(px_start_x, px_start_y, slice_w, slice_h);
 
-                let mut jpeg_bytes = Vec::new();
-                let mut cursor = Cursor::new(&mut jpeg_bytes);
-                cropped
-                    .write_to(&mut cursor, ImageFormat::Jpeg)
-                    .map_err(|e| {
-                        AppError::Image(format!("Falha ao codificar fatia JPEG: {}", e))
+                let use_lossless =
+                    options.export_quality.as_deref().unwrap_or("lossless") == "lossless";
+
+                let (slice_bytes, filter_name) = if use_lossless {
+                    let raw_rgb = cropped.to_rgb8().into_raw();
+                    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+                    encoder.write_all(&raw_rgb).map_err(|e| {
+                        AppError::Image(format!("Falha ao comprimir FlateDecode: {}", e))
                     })?;
+                    let compressed = encoder.finish().map_err(|e| {
+                        AppError::Image(format!("Falha ao finalizar FlateDecode: {}", e))
+                    })?;
+                    (compressed, "/FlateDecode")
+                } else {
+                    let mut jpeg_bytes = Vec::new();
+                    let mut cursor = Cursor::new(&mut jpeg_bytes);
+                    let mut encoder =
+                        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, 95);
+                    encoder.encode_image(&cropped).map_err(|e| {
+                        AppError::Image(format!("Falha ao codificar JPEG 95: {}", e))
+                    })?;
+                    (jpeg_bytes, "/DCTDecode")
+                };
 
                 let page_label = format!("{} (Linha {}, Coluna {})", current_page, r + 1, c + 1);
 
@@ -668,7 +708,8 @@ impl PosterEngine {
                     img_obj_id,
                     slice_w,
                     slice_h,
-                    jpeg_bytes,
+                    slice_bytes,
+                    filter_name,
                     page_label,
                     actual_w_mm,
                     actual_h_mm,
@@ -679,7 +720,18 @@ impl PosterEngine {
         let font_obj_id = next_obj_id;
         next_obj_id += 1;
 
-        for (page_id, content_id, img_id, sw, sh, jpeg_data, label, act_w_mm, act_h_mm) in page_data
+        for (
+            page_id,
+            content_id,
+            img_id,
+            sw,
+            sh,
+            img_data,
+            filter_name,
+            label,
+            act_w_mm,
+            act_h_mm,
+        ) in page_data
         {
             while object_offsets.len() < img_id {
                 object_offsets.push(0);
@@ -687,14 +739,15 @@ impl PosterEngine {
             object_offsets[img_id - 1] = writer.offset;
 
             let img_header = format!(
-                "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length {} >>\nstream\n",
+                "{} 0 obj\n<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter {} /Length {} >>\nstream\n",
                 img_id,
                 sw,
                 sh,
-                jpeg_data.len()
+                filter_name,
+                img_data.len()
             );
             writer.write_bytes(img_header.as_bytes())?;
-            writer.write_bytes(&jpeg_data)?;
+            writer.write_bytes(&img_data)?;
             writer.write_bytes(b"\nendstream\nendobj\n")?;
 
             let drawn_w_pt = act_w_mm * mm_to_pt;

@@ -36,6 +36,8 @@ pub struct PosterOptions {
     pub rows: Option<u32>,
     #[serde(default)]
     pub human_height_cm: Option<f64>,
+    #[serde(default)]
+    pub export_quality: Option<String>, // "lossless" (FlateDecode) | "high" (JPEG 95)
 }
 
 impl Default for PosterOptions {
@@ -70,6 +72,7 @@ impl Default for PosterOptions {
             sheets_count: None,
             rows: None,
             human_height_cm: None,
+            export_quality: Some("lossless".into()),
         }
     }
 }
@@ -97,4 +100,10 @@ pub struct PosterSpec {
     pub mounted_h_cm: Option<f64>,
     #[serde(default)]
     pub human_height_cm: Option<f64>,
+    #[serde(default)]
+    pub recommended_res_150_dpi: Option<String>,
+    #[serde(default)]
+    pub recommended_res_300_dpi: Option<String>,
+    #[serde(default)]
+    pub dpi_assessment: Option<String>,
 }

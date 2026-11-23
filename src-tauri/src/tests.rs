@@ -762,6 +762,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&temp_dir);
     }
 
+    #[test]
+    fn test_poster_quality_lossless_flate_and_jpeg_modes() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_poster_quality_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        let img_path = temp_dir.join("input_sample.png");
+        let img = RgbImage::from_fn(1080, 1280, |x, y| {
+            Rgb([(x % 256) as u8, (y % 256) as u8, 128])
+        });
+        img.save(&img_path).unwrap();
+
+        // 1. Verify calculate_spec DPI guidance and recommended resolutions
+        let mut opts = PosterOptions::default();
+        opts.source_path = img_path.to_str().unwrap().into();
+        opts.sheets_axis = Some("Na largura".into());
+        opts.sheets_count = Some(4);
+        opts.margin_mm = 10.0;
+        opts.overlap_mm = 5.0;
+
+        let spec = PosterEngine::calculate_spec(&opts).expect("calculate_spec");
+        assert_eq!(spec.cols, 4);
+        assert_eq!(spec.rows, 4);
+        assert_eq!(spec.dpi, 37); // exactly 37 DPI as in regression case
+        assert!(spec.low_dpi);
+        assert!(spec.recommended_res_150_dpi.is_some());
+        assert!(spec.recommended_res_300_dpi.is_some());
+        assert!(spec.dpi_assessment.is_some());
+
+        // 2. Test Lossless FlateDecode Export
+        let pdf_lossless_path = temp_dir.join("output_lossless.pdf");
+        opts.target_pdf = pdf_lossless_path.to_str().unwrap().into();
+        opts.export_quality = Some("lossless".into());
+
+        let out_lossless =
+            PosterEngine::generate_pdf(&opts, None, |_| {}).expect("Geração PDF Lossless");
+        assert!(std::path::Path::new(&out_lossless).exists());
+
+        let doc_lossless = Document::load(&out_lossless).expect("Carregamento PDF Lossless lopdf");
+        let mut found_flate = false;
+        for (_id, object) in &doc_lossless.objects {
+            if let Ok(stream) = object.as_stream() {
+                if let Ok(filter) = stream.dict.get(b"Filter") {
+                    if let Ok(name) = filter.as_name() {
+                        if name == b"FlateDecode" {
+                            found_flate = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            found_flate,
+            "PDF Lossless deve conter imagens com /Filter /FlateDecode"
+        );
+
+        // 3. Test High Quality JPEG Export
+        let pdf_jpeg_path = temp_dir.join("output_jpeg.pdf");
+        opts.target_pdf = pdf_jpeg_path.to_str().unwrap().into();
+        opts.export_quality = Some("high".into());
+
+        let out_jpeg = PosterEngine::generate_pdf(&opts, None, |_| {}).expect("Geração PDF JPEG");
+        assert!(std::path::Path::new(&out_jpeg).exists());
+
+        let doc_jpeg = Document::load(&out_jpeg).expect("Carregamento PDF JPEG lopdf");
+        let mut found_dct = false;
+        for (_id, object) in &doc_jpeg.objects {
+            if let Ok(stream) = object.as_stream() {
+                if let Ok(filter) = stream.dict.get(b"Filter") {
+                    if let Ok(name) = filter.as_name() {
+                        if name == b"DCTDecode" {
+                            found_dct = true;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            found_dct,
+            "PDF JPEG deve conter imagens com /Filter /DCTDecode"
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
     #[tokio::test]
     async fn test_external_tools_discovery() {
         let status = ExternalToolManager::check_all_tools().await;

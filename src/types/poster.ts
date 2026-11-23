@@ -41,6 +41,7 @@ export interface PosterConfig {
   sheetsAxis: SheetsAxis;
   sheetsCount: number;
   humanHeightCm: number;
+  exportQuality?: 'lossless' | 'high';
 }
 
 export interface SheetCell {
@@ -73,4 +74,7 @@ export interface PosterCalculation {
   sheetsAxis: SheetsAxis;
   sheetsCount: number;
   humanHeightCm: number;
+  recommendedRes150Dpi?: string;
+  recommendedRes300Dpi?: string;
+  dpiAssessment?: string;
 }

@@ -99,6 +99,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
     sheetsAxis: 'Na largura',
     sheetsCount: 4,
     humanHeightCm: 180,
+    exportQuality: 'lossless',
   });
 
   const [hasMargin, setHasMargin] = useState(true);
@@ -118,9 +119,12 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
     return () => observer.disconnect();
   }, []);
 
-  // Update backend preview when options change (debounced)
+  // Update backend preview when options change (debounced, only when artistic effect is applied)
   useEffect(() => {
-    if (!imgPath) return;
+    if (!imgPath || config.effect === 'Original') {
+      setPreviewSrc(null);
+      return;
+    }
     const timer = setTimeout(async () => {
       try {
         const preview = await TauriService.renderPosterPreview({
@@ -149,6 +153,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
           rotateDeg: config.rotateDeg,
           sourcePath: imgPath,
           targetPdf: '',
+          exportQuality: config.exportQuality || 'lossless',
         });
         if (preview) {
           setPreviewSrc(preview);
@@ -156,7 +161,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
       } catch {
         // fallback to client-side display
       }
-    }, 200);
+    }, 250);
 
     return () => clearTimeout(timer);
   }, [
@@ -303,14 +308,21 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
   const isLowDpi = effectiveDpi < 100;
   const isOptimalDpi = effectiveDpi >= 150;
 
+  const winInches = totalWmm / 25.4;
+  const hinInches = totalHmm / 25.4;
+  const rec150W = Math.round(winInches * 150);
+  const rec150H = Math.round(hinInches * 150);
+  const rec300W = Math.round(winInches * 300);
+  const rec300H = Math.round(hinInches * 300);
+
   // Human scale (configurable, default 180 cm)
   const humanHeightCm = Math.max(80, Math.min(250, config.humanHeightCm || 180));
   const humanHeightMm = humanHeightCm * 10;
   const humanWidthMm = humanHeightMm * 0.35;
   const gapMm = 180;
 
-  // Viewport scale in stage
-  const pad = 60;
+  // Viewport scale in stage (optimized margin)
+  const pad = 40;
   const avW = Math.max(100, stageW - pad * 2);
   const avH = Math.max(100, stageH - pad * 2);
 
@@ -390,6 +402,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
         sheetsCount: config.sheetsCount,
         rows,
         humanHeightCm: config.humanHeightCm,
+        exportQuality: config.exportQuality || 'lossless',
       });
 
       setLastGeneratedPdf(targetPdf);
@@ -854,20 +867,19 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
         {/* Left Sidebar Controls */}
         <div
           style={{
-            width: 320,
+            width: 330,
             borderRight: '1px solid var(--line)',
             background: 'var(--surface)',
             display: 'flex',
             flexDirection: 'column',
-            justifyContent: 'space-between',
-            overflowY: 'auto',
+            overflow: 'hidden',
           }}
         >
-          <div style={{ padding: '20px 18px', display: 'flex', flexDirection: 'column', gap: 20 }}>
+          <div style={{ flex: 1, padding: '16px', display: 'flex', flexDirection: 'column', gap: 16, overflowY: 'auto' }}>
             {/* Quick Mode Controls */}
             {studioMode === 'quick' ? (
               <>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--fg-dim)' }}>
                     1. Imagem
                   </label>
@@ -897,9 +909,11 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                     gap: 8,
                   }}
                 >
-                  <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--fg)' }}>
-                    Resumo do Pôster
+                  <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--fg)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                    <span>Resumo do Pôster</span>
+                    <span style={{ fontSize: '10.5px', color: 'var(--fg-dim)', fontFamily: 'var(--mono)' }}>{config.paper} {config.orientation}</span>
                   </div>
+
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
                     <span style={{ color: 'var(--fg-dim)' }}>Área da arte:</span>
                     <span style={{ fontFamily: 'var(--mono)', fontWeight: 600 }}>
@@ -918,20 +932,66 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                       {totalPages} folhas ({cols}×{rows})
                     </span>
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                    <span style={{ color: 'var(--fg-dim)' }}>Papel:</span>
-                    <span style={{ fontFamily: 'var(--mono)' }}>{config.paper} {config.orientation}</span>
+
+                  {/* Clarification on Art vs Mounted */}
+                  <div
+                    style={{
+                      fontSize: '10px',
+                      color: 'var(--fg-dim)',
+                      lineHeight: 1.4,
+                      background: 'rgba(255, 255, 255, 0.03)',
+                      padding: '5px 8px',
+                      borderRadius: 4,
+                      borderLeft: '2px solid var(--line)',
+                    }}
+                  >
+                    💡 <strong>Área da arte</strong> é a dimensão do desenho impresso. <strong>Folhas montadas</strong> é a área de papel consumida pela grade, com sobreposição e bordas parciais.
                   </div>
-                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                    <span style={{ color: 'var(--fg-dim)' }}>Qualidade estimada:</span>
+
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', alignItems: 'center' }}>
+                    <span style={{ color: 'var(--fg-dim)' }}>Resolução efetiva:</span>
                     <span
                       style={{
                         fontFamily: 'var(--mono)',
-                        color: isLowDpi ? 'var(--pink)' : 'var(--mint)',
+                        fontWeight: 600,
+                        color: isLowDpi ? '#ef4444' : 'var(--mint)',
                       }}
                     >
-                      {effectiveDpi} DPI {isLowDpi ? '(Baixo)' : isOptimalDpi ? '(Ótimo)' : '(Bom)'}
+                      {effectiveDpi} DPI {isLowDpi ? '(Baixa)' : isOptimalDpi ? '(Alta)' : '(Boa)'}
                     </span>
+                  </div>
+
+                  {/* DPI Guidance & Recommended Resolution */}
+                  <div
+                    style={{
+                      fontSize: '10px',
+                      color: 'var(--fg-dim)',
+                      lineHeight: 1.4,
+                      background: isLowDpi ? 'rgba(239, 68, 68, 0.08)' : 'rgba(21, 245, 186, 0.06)',
+                      padding: '6px 8px',
+                      borderRadius: 4,
+                      border: `1px solid ${isLowDpi ? 'rgba(239, 68, 68, 0.2)' : 'rgba(21, 245, 186, 0.2)'}`,
+                    }}
+                  >
+                    <div style={{ color: isLowDpi ? '#ef4444' : 'var(--mint)', fontWeight: 600, marginBottom: 2 }}>
+                      {isLowDpi ? '⚠ Densidade Baixa para perto' : '✓ Densidade adequada'}
+                    </div>
+                    <div>Para nitidez a 1m (150 DPI): <strong>{rec150W} × {rec150H} px</strong></div>
+                    <div>Para qualidade fotográfica (300 DPI): <strong>{rec300W} × {rec300H} px</strong></div>
+                    {isLowDpi && <div style={{ marginTop: 2, fontStyle: 'italic' }}>Ideal para visualização a mais de 2 metros de distância.</div>}
+                  </div>
+
+                  {/* PDF Export Quality selector */}
+                  <div style={{ marginTop: 4 }}>
+                    <label style={{ fontSize: '11px', color: 'var(--fg-dim)', display: 'block', marginBottom: 4 }}>
+                      Modo de Exportação do PDF
+                    </label>
+                    <SegmentedControl
+                      options={['Sem perdas (Flate)', 'JPEG Alta (95%)']}
+                      value={config.exportQuality === 'high' ? 'JPEG Alta (95%)' : 'Sem perdas (Flate)'}
+                      onChange={(v) => setConfig((prev) => ({ ...prev, exportQuality: v.includes('JPEG') ? 'high' : 'lossless' }))}
+                      size="sm"
+                    />
                   </div>
                 </div>
               </>
@@ -1194,6 +1254,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
           {/* Bottom Actions Footer */}
           <div
             style={{
+              flexShrink: 0,
               padding: '14px 18px',
               borderTop: '1px solid var(--line)',
               background: 'var(--bg-soft)',
@@ -1421,9 +1482,9 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                   width: mountedRenderW,
                   height: mountedRenderH,
                   position: 'relative',
-                  boxShadow: '0 20px 50px rgba(0,0,0,0.6)',
-                  border: '1.5px solid var(--line)',
-                  background: 'rgba(255, 255, 255, 0.03)',
+                  boxShadow: '0 24px 60px rgba(0,0,0,0.7)',
+                  border: '1.5px dashed rgba(255, 255, 255, 0.2)',
+                  background: 'rgba(0, 0, 0, 0.3)',
                   overflow: 'hidden',
                 }}
               >
@@ -1436,6 +1497,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                     width: posterRenderW,
                     height: posterRenderH,
                     background: config.bgColor,
+                    boxShadow: '0 0 24px rgba(0,0,0,0.6)',
                     overflow: 'hidden',
                   }}
                 >
@@ -1489,21 +1551,23 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                           top: cell.t,
                           width: cell.w,
                           height: cell.h,
-                          border: '1px dashed rgba(21, 245, 186, 0.6)',
+                          border: '1px dashed rgba(21, 245, 186, 0.55)',
                           boxSizing: 'border-box',
                           display: 'flex',
                           alignItems: 'flex-start',
                           justifyContent: 'flex-start',
-                          padding: 4,
+                          padding: 3,
                         }}
                       >
                         <span
                           style={{
                             fontFamily: 'var(--mono)',
-                            fontSize: '9px',
+                            fontSize: '9.5px',
+                            fontWeight: 600,
                             color: '#fff',
-                            background: 'rgba(0, 0, 0, 0.8)',
-                            padding: '1px 4px',
+                            background: 'rgba(11, 15, 16, 0.88)',
+                            border: '1px solid rgba(255, 255, 255, 0.2)',
+                            padding: '1px 5px',
                             borderRadius: 3,
                           }}
                         >
@@ -1535,7 +1599,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
               </div>
             </div>
 
-            {/* Human Silhouette (mathematically proportional) */}
+            {/* Human Silhouette (mathematically proportional, discreet & neutral) */}
             {showHumanScale && (
               <div
                 style={{
@@ -1546,37 +1610,59 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                   justifyContent: 'flex-end',
                 }}
               >
-                {/* SVG Silhouette */}
+                {/* SVG Silhouette - Subtle, non-intrusive slate with soft contour */}
                 <svg
                   width={humanWidthPx}
                   height={humanHeightPx}
                   viewBox="0 0 100 300"
                   fill="none"
                   xmlns="http://www.w3.org/2000/svg"
-                  style={{ filter: 'drop-shadow(0 4px 12px rgba(0,0,0,0.5))' }}
+                  style={{ filter: 'drop-shadow(0 4px 12px rgba(0,0,0,0.4))' }}
                 >
-                  <circle cx="50" cy="25" r="16" fill="var(--mint)" opacity="0.9" />
+                  <circle
+                    cx="50"
+                    cy="25"
+                    r="16"
+                    fill="rgba(148, 163, 184, 0.16)"
+                    stroke="rgba(255, 255, 255, 0.3)"
+                    strokeWidth="1.5"
+                  />
                   <path
                     d="M30 52 C30 46, 70 46, 70 52 L78 140 C78 145, 74 150, 68 150 L64 150 L66 285 C66 295, 54 295, 54 285 L52 180 L48 180 L46 285 C46 295, 34 295, 34 285 L36 150 L32 150 C26 150, 22 145, 22 140 Z"
-                    fill="var(--mint)"
-                    opacity="0.85"
+                    fill="rgba(148, 163, 184, 0.16)"
+                    stroke="rgba(255, 255, 255, 0.3)"
+                    strokeWidth="1.5"
                   />
-                  <path d="M22 60 L14 140 C13 148, 20 152, 24 145 L30 85 Z" fill="var(--mint)" opacity="0.75" />
-                  <path d="M78 60 L86 140 C87 148, 80 152, 76 145 L70 85 Z" fill="var(--mint)" opacity="0.75" />
+                  <path
+                    d="M22 60 L14 140 C13 148, 20 152, 24 145 L30 85 Z"
+                    fill="rgba(148, 163, 184, 0.14)"
+                    stroke="rgba(255, 255, 255, 0.25)"
+                    strokeWidth="1"
+                  />
+                  <path
+                    d="M78 60 L86 140 C87 148, 80 152, 76 145 L70 85 Z"
+                    fill="rgba(148, 163, 184, 0.14)"
+                    stroke="rgba(255, 255, 255, 0.25)"
+                    strokeWidth="1"
+                  />
                 </svg>
 
                 {/* Person height label */}
                 <div
                   style={{
-                    marginTop: 10,
+                    marginTop: 8,
                     fontFamily: 'var(--mono)',
-                    fontSize: '12px',
-                    fontWeight: 600,
-                    color: 'var(--fg)',
+                    fontSize: '11px',
+                    fontWeight: 500,
+                    color: 'var(--fg-dim)',
                     textAlign: 'center',
+                    background: 'rgba(255, 255, 255, 0.05)',
+                    padding: '2px 8px',
+                    borderRadius: 4,
+                    border: '1px solid var(--line)',
                   }}
                 >
-                  {humanHeightCm} cm
+                  Pessoa: {humanHeightCm} cm
                 </div>
               </div>
             )}
@@ -1591,8 +1677,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
               gap: 16,
               padding: '6px 16px',
               borderRadius: 8,
-              background: 'rgba(20, 26, 28, 0.88)',
-              backdropFilter: 'blur(8px)',
+              background: 'rgba(20, 26, 28, 0.95)',
               border: '1px solid var(--line)',
               fontSize: '11.5px',
               fontFamily: 'var(--mono)',
