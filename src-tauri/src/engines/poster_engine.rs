@@ -92,26 +92,46 @@ impl PosterEngine {
 
         let ar = img_w as f64 / img_h as f64;
 
-        let (cols, total_w_mm) = if options.mode == "Por páginas" {
-            let c = options.cols.clamp(1, 30);
-            (c, c as f64 * sw + ov)
-        } else {
+        let axis = options.sheets_axis.as_deref().unwrap_or("Na largura");
+        let is_height_axis = axis == "Na altura" || axis == "height";
+
+        let (cols, rows, total_w_mm, total_h_mm) = if is_height_axis {
+            let r = options
+                .sheets_count
+                .or(options.rows)
+                .unwrap_or(3)
+                .clamp(1, 40);
+            let h_mm = r as f64 * sh + ov;
+            let w_mm = h_mm * ar;
+            let c = (((w_mm - ov) / sw).ceil() as u32).clamp(1, 40);
+            (c, r, w_mm, h_mm)
+        } else if options.mode == "Por largura" {
             let target_w = (options.width_cm * 10.0).max(10.0);
             let c = (((target_w - ov) / sw).ceil() as u32).clamp(1, 40);
-            (c, target_w)
+            let h_mm = target_w / ar;
+            let r = (((h_mm - ov) / sh).ceil() as u32).clamp(1, 40);
+            (c, r, target_w, h_mm)
+        } else {
+            let c = options.sheets_count.unwrap_or(options.cols).clamp(1, 40);
+            let w_mm = c as f64 * sw + ov;
+            let h_mm = w_mm / ar;
+            let r = (((h_mm - ov) / sh).ceil() as u32).clamp(1, 40);
+            (c, r, w_mm, h_mm)
         };
 
-        let total_h_mm = total_w_mm / ar;
-        let rows = (((total_h_mm - ov) / sh).ceil() as u32).clamp(1, 40);
         let pages = cols * rows;
 
         let dpi = (img_w as f64 / (total_w_mm / 25.4)).round() as u32;
         let low_dpi = dpi < 100;
+        let person_h_cm = options.human_height_cm.unwrap_or(180.0);
         let human_scale_ratio = if total_h_mm > 0.0 {
-            1800.0 / total_h_mm
+            (person_h_cm * 10.0) / total_h_mm
         } else {
             1.0
         };
+
+        let mounted_w_mm = cols as f64 * sw + ov;
+        let mounted_h_mm = rows as f64 * sh + ov;
 
         Ok(PosterSpec {
             paper_w_mm: pw,
@@ -128,6 +148,9 @@ impl PosterEngine {
             img_w,
             img_h,
             human_scale_ratio,
+            mounted_w_cm: Some(mounted_w_mm / 10.0),
+            mounted_h_cm: Some(mounted_h_mm / 10.0),
+            human_height_cm: Some(person_h_cm),
         })
     }
 
@@ -508,17 +531,33 @@ impl PosterEngine {
         let (src_w, src_h) = raw_img.dimensions();
         let ar = src_w as f64 / src_h as f64;
 
-        let (cols, total_w_mm) = if options.mode == "Por páginas" {
-            let c = options.cols.clamp(1, 30);
-            (c, c as f64 * sw_mm + ov_mm)
-        } else {
+        let axis = options.sheets_axis.as_deref().unwrap_or("Na largura");
+        let is_height_axis = axis == "Na altura" || axis == "height";
+
+        let (cols, rows, total_w_mm, total_h_mm) = if is_height_axis {
+            let r = options
+                .sheets_count
+                .or(options.rows)
+                .unwrap_or(3)
+                .clamp(1, 40);
+            let h_mm = r as f64 * sh_mm + ov_mm;
+            let w_mm = h_mm * ar;
+            let c = (((w_mm - ov_mm) / sw_mm).ceil() as u32).clamp(1, 40);
+            (c, r, w_mm, h_mm)
+        } else if options.mode == "Por largura" {
             let target_w = (options.width_cm * 10.0).max(10.0);
             let c = (((target_w - ov_mm) / sw_mm).ceil() as u32).clamp(1, 40);
-            (c, target_w)
+            let h_mm = target_w / ar;
+            let r = (((h_mm - ov_mm) / sh_mm).ceil() as u32).clamp(1, 40);
+            (c, r, target_w, h_mm)
+        } else {
+            let c = options.sheets_count.unwrap_or(options.cols).clamp(1, 40);
+            let w_mm = c as f64 * sw_mm + ov_mm;
+            let h_mm = w_mm / ar;
+            let r = (((h_mm - ov_mm) / sh_mm).ceil() as u32).clamp(1, 40);
+            (c, r, w_mm, h_mm)
         };
 
-        let total_h_mm = total_w_mm / ar;
-        let rows = (((total_h_mm - ov_mm) / sh_mm).ceil() as u32).clamp(1, 40);
         let total_pages = cols * rows;
 
         // Apply artistic styling to source image

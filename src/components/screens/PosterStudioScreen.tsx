@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { convertFileSrc, isTauri } from '@tauri-apps/api/core';
 import { Icon } from '../common/Icon';
 import { Button } from '../common/Button';
 import { SegmentedControl } from '../common/SegmentedControl';
 import { Switch } from '../common/Switch';
-import { PosterConfig, PaperType, ColorEffect } from '../../types/poster';
+import { PosterConfig, PaperType, ColorEffect, SheetsAxis } from '../../types/poster';
 import { TauriService } from '../../services/tauri';
 import { Select } from '../common/Select';
 
@@ -95,7 +96,13 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
     dotColor: '#0f172a',
     bgColor: '#ffffff',
     rotateDeg: 0,
+    sheetsAxis: 'Na largura',
+    sheetsCount: 4,
+    humanHeightCm: 180,
   });
+
+  const [hasMargin, setHasMargin] = useState(true);
+  const [hasOverlap, setHasOverlap] = useState(true);
 
   // Track stage container size
   useEffect(() => {
@@ -186,7 +193,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
           setImgH(img.naturalHeight);
           onShowToast(`Imagem carregada: ${name} (${img.naturalWidth}×${img.naturalHeight}px)`);
         };
-        const localAssetUrl = `https://asset.localhost/${path}`;
+        const localAssetUrl = isTauri() ? convertFileSrc(path) : `https://asset.localhost/${path}`;
         img.src = localAssetUrl;
         setImgSrc(localAssetUrl);
       }
@@ -247,8 +254,8 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
     [pw, ph] = [ph, pw];
   }
 
-  const m = Math.max(0, config.margin);
-  const ov = Math.max(0, Math.min(config.overlap, (pw - 2 * m) / 3));
+  const m = hasMargin ? Math.max(0, config.margin) : 0;
+  const ov = hasOverlap ? Math.max(0, Math.min(config.overlap, (pw - 2 * m) / 3)) : 0;
   const cw = Math.max(10, pw - 2 * m);
   const ch = Math.max(10, ph - 2 * m);
   const sw = Math.max(5, cw - ov);
@@ -258,36 +265,68 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
   const effectiveImgH = config.rotateDeg % 180 === 90 ? imgW : imgH;
   const ar = effectiveImgW / effectiveImgH;
 
-  const cols =
-    config.mode === 'Por páginas'
-      ? Math.max(1, Math.min(30, config.cols))
-      : Math.max(1, Math.min(40, Math.ceil((config.widthCm * 10 - ov) / sw)));
+  const isHeightAxis = config.sheetsAxis === 'Na altura';
 
-  const totalWmm =
-    config.mode === 'Por páginas' ? cols * sw + ov : Math.max(10, config.widthCm * 10);
-  const totalHmm = totalWmm / ar;
-  const rows = Math.max(1, Math.ceil((totalHmm - ov) / sh));
+  let cols = 4;
+  let rows = 3;
+  let totalWmm = 0;
+  let totalHmm = 0;
+
+  if (isHeightAxis) {
+    rows = Math.max(1, Math.min(40, Math.round(config.sheetsCount || 3)));
+    totalHmm = rows * sh + ov;
+    totalWmm = totalHmm * ar;
+    cols = Math.max(1, Math.min(40, Math.ceil((totalWmm - ov) / sw)));
+  } else if (config.mode === 'Por largura') {
+    totalWmm = Math.max(10, config.widthCm * 10);
+    cols = Math.max(1, Math.min(40, Math.ceil((totalWmm - ov) / sw)));
+    totalHmm = totalWmm / ar;
+    rows = Math.max(1, Math.min(40, Math.ceil((totalHmm - ov) / sh)));
+  } else {
+    // Default: 'Na largura'
+    cols = Math.max(1, Math.min(40, Math.round(config.sheetsCount || 4)));
+    totalWmm = cols * sw + ov;
+    totalHmm = totalWmm / ar;
+    rows = Math.max(1, Math.min(40, Math.ceil((totalHmm - ov) / sh)));
+  }
+
+  const mountedWmm = cols * sw + ov;
+  const mountedHmm = rows * sh + ov;
   const totalPages = cols * rows;
 
   const finalWidthCm = (totalWmm / 10).toFixed(1);
   const finalHeightCm = (totalHmm / 10).toFixed(1);
+  const mountedWidthCm = (mountedWmm / 10).toFixed(1);
+  const mountedHeightCm = (mountedHmm / 10).toFixed(1);
 
   const effectiveDpi = Math.round(effectiveImgW / (totalWmm / 25.4));
   const isLowDpi = effectiveDpi < 100;
   const isOptimalDpi = effectiveDpi >= 150;
 
+  // Human scale (configurable, default 180 cm)
+  const humanHeightCm = Math.max(80, Math.min(250, config.humanHeightCm || 180));
+  const humanHeightMm = humanHeightCm * 10;
+  const humanWidthMm = humanHeightMm * 0.35;
+  const gapMm = 180;
+
   // Viewport scale in stage
   const pad = 60;
   const avW = Math.max(100, stageW - pad * 2);
   const avH = Math.max(100, stageH - pad * 2);
-  const baseScale = Math.min(avW / totalWmm, avH / totalHmm);
+
+  // Total scene dimensions (poster + person if visible)
+  const sceneWmm = mountedWmm + (showHumanScale ? (gapMm + humanWidthMm) : 0);
+  const sceneHmm = Math.max(mountedHmm, showHumanScale ? humanHeightMm : 0);
+
+  const baseScale = Math.min(avW / sceneWmm, avH / sceneHmm);
   const sc = baseScale * zoomLevel;
 
   const posterRenderW = totalWmm * sc;
   const posterRenderH = totalHmm * sc;
-
-  // Human scale 1.80 m (1800 mm)
-  const humanHeightPx = 1800 * sc;
+  const mountedRenderW = mountedWmm * sc;
+  const mountedRenderH = mountedHmm * sc;
+  const humanHeightPx = humanHeightMm * sc;
+  const humanWidthPx = humanWidthMm * sc;
 
   // Generate sheet cell rectangles for stage preview
   const cells = [];
@@ -329,8 +368,8 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
         mode: config.mode,
         cols,
         widthCm: Number(finalWidthCm),
-        marginMm: config.margin,
-        overlapMm: config.overlap,
+        marginMm: m,
+        overlapMm: ov,
         cropMarks: config.cropMarks,
         pageNumbers: config.pageNumbers,
         effect: config.effect,
@@ -347,6 +386,10 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
         rotateDeg: config.rotateDeg,
         sourcePath: src,
         targetPdf,
+        sheetsAxis: config.sheetsAxis,
+        sheetsCount: config.sheetsCount,
+        rows,
+        humanHeightCm: config.humanHeightCm,
       });
 
       setLastGeneratedPdf(targetPdf);
@@ -357,6 +400,304 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
       setIsGenerating(false);
     }
   };
+
+  const renderUnifiedPaperAndSizeControls = () => (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+      {/* Paper Settings */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--fg-dim)' }}>
+          Configurações do papel
+        </label>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <div style={{ flex: 1 }}>
+            <Select
+              fullWidth
+              value={config.paper}
+              onChange={(e) => setConfig((prev) => ({ ...prev, paper: e.target.value as PaperType }))}
+            >
+              <option value="A4">A4 (210×297 mm)</option>
+              <option value="A3">A3 (297×420 mm)</option>
+              <option value="Letter">Letter (215.9×279.4 mm)</option>
+              <option value="Legal">Legal (215.9×355.6 mm)</option>
+              <option value="Personalizado">Personalizado...</option>
+            </Select>
+          </div>
+          <div style={{ width: 110 }}>
+            <SegmentedControl
+              options={['Retrato', 'Paisagem']}
+              value={config.orientation}
+              onChange={(o) => setConfig((prev) => ({ ...prev, orientation: o as any }))}
+              size="sm"
+            />
+          </div>
+        </div>
+
+        {config.paper === 'Personalizado' && (
+          <div style={{ display: 'flex', gap: 8 }}>
+            <div style={{ flex: 1 }}>
+              <label style={{ fontSize: '11px', color: 'var(--fg-dim)', display: 'block', marginBottom: 2 }}>
+                Largura (mm)
+              </label>
+              <input
+                type="number"
+                min="50"
+                max="2000"
+                value={config.customW}
+                onChange={(e) => setConfig((prev) => ({ ...prev, customW: Number(e.target.value) }))}
+                style={{
+                  width: '100%',
+                  padding: '5px 8px',
+                  background: 'var(--bg)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 6,
+                  color: 'var(--fg)',
+                  fontFamily: 'var(--mono)',
+                  fontSize: '12px',
+                }}
+              />
+            </div>
+            <div style={{ flex: 1 }}>
+              <label style={{ fontSize: '11px', color: 'var(--fg-dim)', display: 'block', marginBottom: 2 }}>
+                Altura (mm)
+              </label>
+              <input
+                type="number"
+                min="50"
+                max="2000"
+                value={config.customH}
+                onChange={(e) => setConfig((prev) => ({ ...prev, customH: Number(e.target.value) }))}
+                style={{
+                  width: '100%',
+                  padding: '5px 8px',
+                  background: 'var(--bg)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 6,
+                  color: 'var(--fg)',
+                  fontFamily: 'var(--mono)',
+                  fontSize: '12px',
+                }}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* Margin & Overlap */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '11.5px', cursor: 'pointer', color: 'var(--fg)' }}>
+              <input
+                type="checkbox"
+                checked={hasMargin}
+                onChange={(e) => setHasMargin(e.target.checked)}
+                style={{ accentColor: 'var(--mint)' }}
+              />
+              <span>Adicionar margem de:</span>
+            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <input
+                type="number"
+                min="0"
+                max="40"
+                disabled={!hasMargin}
+                value={config.margin}
+                onChange={(e) => setConfig((prev) => ({ ...prev, margin: Math.max(0, Number(e.target.value)) }))}
+                style={{
+                  width: 52,
+                  padding: '3px 6px',
+                  background: 'var(--bg)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 4,
+                  color: 'var(--fg)',
+                  fontFamily: 'var(--mono)',
+                  fontSize: '11px',
+                  textAlign: 'center',
+                  opacity: hasMargin ? 1 : 0.4,
+                }}
+              />
+              <span style={{ fontSize: '11px', color: 'var(--fg-dim)' }}>mm</span>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '11.5px', cursor: 'pointer', color: 'var(--fg)' }}>
+              <input
+                type="checkbox"
+                checked={hasOverlap}
+                onChange={(e) => setHasOverlap(e.target.checked)}
+                style={{ accentColor: 'var(--mint)' }}
+              />
+              <span>Sobrepor páginas em:</span>
+            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <input
+                type="number"
+                min="0"
+                max="30"
+                disabled={!hasOverlap}
+                value={config.overlap}
+                onChange={(e) => setConfig((prev) => ({ ...prev, overlap: Math.max(0, Number(e.target.value)) }))}
+                style={{
+                  width: 52,
+                  padding: '3px 6px',
+                  background: 'var(--bg)',
+                  border: '1px solid var(--line)',
+                  borderRadius: 4,
+                  color: 'var(--fg)',
+                  fontFamily: 'var(--mono)',
+                  fontSize: '11px',
+                  textAlign: 'center',
+                  opacity: hasOverlap ? 1 : 0.4,
+                }}
+              />
+              <span style={{ fontSize: '11px', color: 'var(--fg-dim)' }}>mm</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Output Size: Sheet Count (Rasterbator parity) */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--fg)' }}>
+            Quantidade de Folhas
+          </label>
+          <span style={{ fontFamily: 'var(--mono)', fontSize: '12px', color: 'var(--mint)', fontWeight: 600 }}>
+            {totalPages} folhas ({cols}×{rows})
+          </span>
+        </div>
+
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <input
+            type="number"
+            min="1"
+            max="40"
+            step="1"
+            value={config.sheetsCount}
+            onChange={(e) => {
+              const val = Math.max(1, parseInt(e.target.value, 10) || 1);
+              setConfig((prev) => ({ ...prev, sheetsCount: val }));
+            }}
+            style={{
+              width: 75,
+              padding: '6px 10px',
+              background: 'var(--bg)',
+              border: '1px solid var(--line)',
+              borderRadius: 6,
+              color: 'var(--fg)',
+              fontFamily: 'var(--mono)',
+              fontSize: '13px',
+              fontWeight: 600,
+              textAlign: 'center',
+            }}
+          />
+          <div style={{ flex: 1 }}>
+            <SegmentedControl
+              options={['Na largura', 'Na altura']}
+              value={config.sheetsAxis}
+              onChange={(val) => setConfig((prev) => ({ ...prev, sheetsAxis: val as SheetsAxis }))}
+              size="sm"
+            />
+          </div>
+        </div>
+
+        {/* Quick Sheet Presets */}
+        <div style={{ display: 'flex', gap: 6 }}>
+          {(config.sheetsAxis === 'Na largura' ? [1, 2, 4, 8] : [2, 3, 5]).map((n) => (
+            <button
+              key={n}
+              onClick={() => setConfig((prev) => ({ ...prev, sheetsCount: n }))}
+              style={{
+                flex: 1,
+                padding: '5px 4px',
+                borderRadius: 6,
+                border: config.sheetsCount === n ? '1px solid var(--mint)' : '1px solid var(--line)',
+                background: config.sheetsCount === n ? 'var(--mint-soft)' : 'var(--bg-soft)',
+                color: config.sheetsCount === n ? 'var(--mint)' : 'var(--fg-dim)',
+                fontSize: '11px',
+                cursor: 'pointer',
+                fontFamily: 'var(--mono)',
+                fontWeight: config.sheetsCount === n ? 600 : 400,
+              }}
+            >
+              {n} {n === 1 ? 'folha' : 'folhas'}
+            </button>
+          ))}
+        </div>
+
+        <div style={{ fontSize: '11px', color: 'var(--fg-dim)', background: 'var(--bg-soft)', padding: '6px 8px', borderRadius: 6, border: '1px solid var(--line)' }}>
+          {config.sheetsAxis === 'Na largura'
+            ? `${config.sheetsCount} na largura → ${rows} na altura calculada automaticamente`
+            : `${config.sheetsCount} na altura → ${cols} na largura calculada automaticamente`}
+        </div>
+      </div>
+
+      {/* Human Comparison Controls (Image 2 parity) */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--fg-dim)' }}>
+            Altura da Pessoa (Escala 1:1)
+          </label>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+            <input
+              type="number"
+              min="100"
+              max="220"
+              value={config.humanHeightCm}
+              onChange={(e) => {
+                const val = Math.max(80, Math.min(250, parseInt(e.target.value, 10) || 180));
+                setConfig((prev) => ({ ...prev, humanHeightCm: val }));
+              }}
+              style={{
+                width: 55,
+                padding: '2px 6px',
+                background: 'var(--bg)',
+                border: '1px solid var(--line)',
+                borderRadius: 4,
+                color: 'var(--mint)',
+                fontFamily: 'var(--mono)',
+                fontSize: '11.5px',
+                textAlign: 'center',
+                fontWeight: 600,
+              }}
+            />
+            <span style={{ fontSize: '11px', color: 'var(--fg-dim)' }}>cm</span>
+          </div>
+        </div>
+
+        <input
+          type="range"
+          min="100"
+          max="220"
+          step="1"
+          value={config.humanHeightCm}
+          onChange={(e) => setConfig((prev) => ({ ...prev, humanHeightCm: Number(e.target.value) }))}
+          style={{ width: '100%', accentColor: 'var(--mint)' }}
+        />
+
+        <div style={{ display: 'flex', gap: 6 }}>
+          {[120, 150, 180, 210].map((h) => (
+            <button
+              key={h}
+              onClick={() => setConfig((prev) => ({ ...prev, humanHeightCm: h }))}
+              style={{
+                flex: 1,
+                padding: '4px',
+                borderRadius: 5,
+                border: config.humanHeightCm === h ? '1px solid var(--mint)' : '1px solid var(--line)',
+                background: config.humanHeightCm === h ? 'var(--mint-soft)' : 'var(--bg-soft)',
+                color: config.humanHeightCm === h ? 'var(--mint)' : 'var(--fg-dim)',
+                fontSize: '10.5px',
+                cursor: 'pointer',
+                fontFamily: 'var(--mono)',
+              }}
+            >
+              {h} cm
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 
   const activeDisplaySrc = (showProcessed && previewSrc) ? previewSrc : (imgSrc || undefined);
 
@@ -543,55 +884,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-                  <div style={{ display: 'flex', justifyContent: 'space-between' }}>
-                    <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--fg-dim)' }}>
-                      2. Quantidade de Folhas na Largura
-                    </label>
-                    <span style={{ fontFamily: 'var(--mono)', fontSize: '12px', color: 'var(--mint)' }}>
-                      {cols} colunas
-                    </span>
-                  </div>
-                  <input
-                    type="range"
-                    min="1"
-                    max="10"
-                    value={cols}
-                    onChange={(e) =>
-                      setConfig((prev) => ({ ...prev, mode: 'Por páginas', cols: Number(e.target.value) }))
-                    }
-                    style={{ width: '100%', accentColor: 'var(--mint)' }}
-                  />
-
-                  {/* Presets */}
-                  <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-                    {[
-                      { label: '2×2 (4 f)', c: 2 },
-                      { label: '3×3 (9 f)', c: 3 },
-                      { label: '4×3 (12 f)', c: 4 },
-                    ].map((p) => (
-                      <button
-                        key={p.c}
-                        onClick={() =>
-                          setConfig((prev) => ({ ...prev, mode: 'Por páginas', cols: p.c }))
-                        }
-                        style={{
-                          flex: 1,
-                          padding: '6px',
-                          borderRadius: 6,
-                          border: cols === p.c ? '1px solid var(--mint)' : '1px solid var(--line)',
-                          background: cols === p.c ? 'var(--mint-soft)' : 'var(--bg-soft)',
-                          color: cols === p.c ? 'var(--mint)' : 'var(--fg-dim)',
-                          fontSize: '11px',
-                          cursor: 'pointer',
-                          fontFamily: 'var(--mono)',
-                        }}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                {renderUnifiedPaperAndSizeControls()}
 
                 <div
                   style={{
@@ -608,9 +901,15 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                     Resumo do Pôster
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                    <span style={{ color: 'var(--fg-dim)' }}>Tamanho final:</span>
+                    <span style={{ color: 'var(--fg-dim)' }}>Área da arte:</span>
                     <span style={{ fontFamily: 'var(--mono)', fontWeight: 600 }}>
                       {finalWidthCm} × {finalHeightCm} cm
+                    </span>
+                  </div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
+                    <span style={{ color: 'var(--fg-dim)' }}>Folhas montadas:</span>
+                    <span style={{ fontFamily: 'var(--mono)' }}>
+                      {mountedWidthCm} × {mountedHeightCm} cm
                     </span>
                   </div>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
@@ -682,92 +981,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
                 {currentStep === 2 && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
                     <div style={{ fontSize: '13px', fontWeight: 600 }}>Etapa 2: Tamanho e Papel</div>
-
-                    <div>
-                      <label style={{ fontSize: '11.5px', color: 'var(--fg-dim)', display: 'block', marginBottom: 4 }}>
-                        Formato do Papel
-                      </label>
-                      <SegmentedControl
-                        options={['A4', 'A3', 'Letter', 'Legal']}
-                        value={config.paper}
-                        onChange={(p) => setConfig((prev) => ({ ...prev, paper: p as PaperType }))}
-                      />
-                    </div>
-
-                    <div>
-                      <label style={{ fontSize: '11.5px', color: 'var(--fg-dim)', display: 'block', marginBottom: 4 }}>
-                        Orientação
-                      </label>
-                      <SegmentedControl
-                        options={['Retrato', 'Paisagem']}
-                        value={config.orientation}
-                        onChange={(o) => setConfig((prev) => ({ ...prev, orientation: o as any }))}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 10 }}>
-                      <div style={{ flex: 1 }}>
-                        <label style={{ fontSize: '11.5px', color: 'var(--fg-dim)', display: 'block', marginBottom: 4 }}>
-                          Margem (mm)
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="40"
-                          value={config.margin}
-                          onChange={(e) => setConfig((prev) => ({ ...prev, margin: Number(e.target.value) }))}
-                          style={{
-                            width: '100%',
-                            padding: '6px 8px',
-                            background: 'var(--bg)',
-                            border: '1px solid var(--line)',
-                            borderRadius: 6,
-                            color: 'var(--fg)',
-                            fontFamily: 'var(--mono)',
-                          }}
-                        />
-                      </div>
-                      <div style={{ flex: 1 }}>
-                        <label style={{ fontSize: '11.5px', color: 'var(--fg-dim)', display: 'block', marginBottom: 4 }}>
-                          Sobreposição (mm)
-                        </label>
-                        <input
-                          type="number"
-                          min="0"
-                          max="25"
-                          value={config.overlap}
-                          onChange={(e) => setConfig((prev) => ({ ...prev, overlap: Number(e.target.value) }))}
-                          style={{
-                            width: '100%',
-                            padding: '6px 8px',
-                            background: 'var(--bg)',
-                            border: '1px solid var(--line)',
-                            borderRadius: 6,
-                            color: 'var(--fg)',
-                            fontFamily: 'var(--mono)',
-                          }}
-                        />
-                      </div>
-                    </div>
-
-                    <div>
-                      <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 4 }}>
-                        <label style={{ fontSize: '11.5px', color: 'var(--fg-dim)' }}>Largura em Folhas</label>
-                        <span style={{ fontFamily: 'var(--mono)', fontSize: '12px', color: 'var(--mint)' }}>
-                          {cols} colunas
-                        </span>
-                      </div>
-                      <input
-                        type="range"
-                        min="1"
-                        max="20"
-                        value={cols}
-                        onChange={(e) =>
-                          setConfig((prev) => ({ ...prev, mode: 'Por páginas', cols: Number(e.target.value) }))
-                        }
-                        style={{ width: '100%', accentColor: 'var(--mint)' }}
-                      />
-                    </div>
+                    {renderUnifiedPaperAndSizeControls()}
                   </div>
                 )}
 
@@ -1117,7 +1331,7 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
               }}
             >
               <span>🧍</span>
-              <span>Silhueta (1,80 m)</span>
+              <span>Silhueta ({humanHeightCm} cm)</span>
             </button>
 
             <div style={{ width: 1, height: 16, background: 'var(--line)' }} />
@@ -1172,154 +1386,198 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
             </span>
           </div>
 
+          {/* Ground Line Reference */}
+          <div
+            style={{
+              position: 'absolute',
+              bottom: 44,
+              left: 24,
+              right: 24,
+              height: 2,
+              background: 'rgba(255, 255, 255, 0.2)',
+              pointerEvents: 'none',
+              zIndex: 1,
+            }}
+          />
+
           {/* Poster Stage Viewport */}
           <div
             style={{
               position: 'relative',
               display: 'flex',
               alignItems: 'flex-end',
-              gap: 32,
+              justifyContent: 'center',
+              gap: 40,
               transform: `scale(${zoomLevel})`,
               transition: 'transform 0.15s ease',
+              marginBottom: 44,
+              zIndex: 2,
             }}
           >
             {/* Poster Canvas / Grid Box */}
-            <div
-              style={{
-                width: posterRenderW,
-                height: posterRenderH,
-                position: 'relative',
-                boxShadow: '0 20px 50px rgba(0,0,0,0.6)',
-                border: '1px solid var(--line)',
-                background: config.bgColor,
-                overflow: 'hidden',
-              }}
-            >
-              {/* Background Art */}
-              {activeDisplaySrc && (
-                <img
-                  src={activeDisplaySrc}
-                  alt="Poster preview"
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+              <div
+                style={{
+                  width: mountedRenderW,
+                  height: mountedRenderH,
+                  position: 'relative',
+                  boxShadow: '0 20px 50px rgba(0,0,0,0.6)',
+                  border: '1.5px solid var(--line)',
+                  background: 'rgba(255, 255, 255, 0.03)',
+                  overflow: 'hidden',
+                }}
+              >
+                {/* Background Art (un-distorted image dimensions) */}
+                <div
                   style={{
                     position: 'absolute',
                     top: 0,
                     left: 0,
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'cover',
-                    transform: `rotate(${config.rotateDeg}deg)`,
+                    width: posterRenderW,
+                    height: posterRenderH,
+                    background: config.bgColor,
+                    overflow: 'hidden',
                   }}
-                />
-              )}
-
-              {/* Grid Lines and Sheet Labels */}
-              {config.grid && (
-                <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%' }}>
-                  {cells.map((cell, idx) => (
-                    <div
-                      key={idx}
+                >
+                  {activeDisplaySrc ? (
+                    <img
+                      src={activeDisplaySrc}
+                      alt="Poster preview"
                       style={{
                         position: 'absolute',
-                        left: cell.l,
-                        top: cell.t,
-                        width: cell.w,
-                        height: cell.h,
-                        border: '1px dashed rgba(21, 245, 186, 0.55)',
-                        boxSizing: 'border-box',
-                        pointerEvents: 'none',
+                        top: 0,
+                        left: 0,
+                        width: '100%',
+                        height: '100%',
+                        objectFit: 'cover',
+                        transform: `rotate(${config.rotateDeg}deg)`,
+                      }}
+                    />
+                  ) : (
+                    <div
+                      style={{
+                        position: 'absolute',
+                        inset: 0,
+                        background: 'linear-gradient(135deg, #1e293b 0%, #0f172a 100%)',
                         display: 'flex',
-                        alignItems: 'flex-start',
-                        justifyContent: 'flex-start',
-                        padding: 4,
+                        flexDirection: 'column',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color: 'var(--fg)',
                       }}
                     >
-                      <span
-                        style={{
-                          fontFamily: 'var(--mono)',
-                          fontSize: '10px',
-                          color: '#fff',
-                          background: 'rgba(0, 0, 0, 0.75)',
-                          padding: '1px 5px',
-                          borderRadius: 3,
-                        }}
-                      >
-                        {cell.label}
+                      <svg width="60%" height="60%" viewBox="0 0 100 100" fill="none">
+                        <rect x="5" y="5" width="90" height="90" stroke="rgba(21, 245, 186, 0.4)" strokeWidth="2" />
+                        <path d="M5 5 L50 45 L95 5" stroke="rgba(21, 245, 186, 0.6)" strokeWidth="2" />
+                      </svg>
+                      <span style={{ fontWeight: 700, letterSpacing: '0.1em', fontSize: '13px', marginTop: 8 }}>
+                        PÔSTER
                       </span>
                     </div>
-                  ))}
+                  )}
                 </div>
-              )}
+
+                {/* Grid Lines and Sheet Labels */}
+                {config.grid && (
+                  <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', pointerEvents: 'none' }}>
+                    {cells.map((cell, idx) => (
+                      <div
+                        key={idx}
+                        style={{
+                          position: 'absolute',
+                          left: cell.l,
+                          top: cell.t,
+                          width: cell.w,
+                          height: cell.h,
+                          border: '1px dashed rgba(21, 245, 186, 0.6)',
+                          boxSizing: 'border-box',
+                          display: 'flex',
+                          alignItems: 'flex-start',
+                          justifyContent: 'flex-start',
+                          padding: 4,
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontFamily: 'var(--mono)',
+                            fontSize: '9px',
+                            color: '#fff',
+                            background: 'rgba(0, 0, 0, 0.8)',
+                            padding: '1px 4px',
+                            borderRadius: 3,
+                          }}
+                        >
+                          {cell.label}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Poster dimensions below */}
+              <div
+                style={{
+                  marginTop: 10,
+                  fontFamily: 'var(--mono)',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  color: 'var(--fg)',
+                  textAlign: 'center',
+                }}
+              >
+                {finalWidthCm} × {finalHeightCm} cm
+                {Number(finalWidthCm) >= 100 || Number(finalHeightCm) >= 100 ? (
+                  <span style={{ color: 'var(--fg-dim)', fontWeight: 400, marginLeft: 6, fontSize: '11px' }}>
+                    ({(totalWmm / 1000).toFixed(2)} × {(totalHmm / 1000).toFixed(2)} m)
+                  </span>
+                ) : null}
+              </div>
             </div>
 
-            {/* Human Silhouette (1.80m mathematically proportional) */}
+            {/* Human Silhouette (mathematically proportional) */}
             {showHumanScale && (
               <div
                 style={{
                   display: 'flex',
                   flexDirection: 'column',
                   alignItems: 'center',
-                  height: humanHeightPx,
-                  position: 'relative',
+                  height: humanHeightPx + 26,
+                  justifyContent: 'flex-end',
                 }}
               >
-                {/* 1.80m Mark line */}
-                <div
-                  style={{
-                    position: 'absolute',
-                    top: 0,
-                    left: -20,
-                    right: -20,
-                    borderTop: '1px dashed rgba(255, 255, 255, 0.4)',
-                    display: 'flex',
-                    justifyContent: 'center',
-                  }}
-                >
-                  <span
-                    style={{
-                      fontFamily: 'var(--mono)',
-                      fontSize: '9px',
-                      color: 'var(--fg-dim)',
-                      background: 'rgba(0,0,0,0.8)',
-                      padding: '1px 4px',
-                      borderRadius: 3,
-                      marginTop: -8,
-                    }}
-                  >
-                    1,80 m
-                  </span>
-                </div>
-
                 {/* SVG Silhouette */}
                 <svg
-                  width={humanHeightPx * 0.3}
+                  width={humanWidthPx}
                   height={humanHeightPx}
                   viewBox="0 0 100 300"
                   fill="none"
                   xmlns="http://www.w3.org/2000/svg"
-                  style={{ opacity: 0.65, filter: 'drop-shadow(0 4px 10px rgba(0,0,0,0.5))' }}
+                  style={{ filter: 'drop-shadow(0 4px 12px rgba(0,0,0,0.5))' }}
                 >
-                  {/* Head */}
-                  <circle cx="50" cy="25" r="16" fill="var(--mint)" />
-                  {/* Body / Torso */}
+                  <circle cx="50" cy="25" r="16" fill="var(--mint)" opacity="0.9" />
                   <path
                     d="M30 52 C30 46, 70 46, 70 52 L78 140 C78 145, 74 150, 68 150 L64 150 L66 285 C66 295, 54 295, 54 285 L52 180 L48 180 L46 285 C46 295, 34 295, 34 285 L36 150 L32 150 C26 150, 22 145, 22 140 Z"
                     fill="var(--mint)"
+                    opacity="0.85"
                   />
-                  {/* Arms */}
-                  <path d="M22 60 L14 140 C13 148, 20 152, 24 145 L30 85 Z" fill="var(--mint)" opacity="0.9" />
-                  <path d="M78 60 L86 140 C87 148, 80 152, 76 145 L70 85 Z" fill="var(--mint)" opacity="0.9" />
+                  <path d="M22 60 L14 140 C13 148, 20 152, 24 145 L30 85 Z" fill="var(--mint)" opacity="0.75" />
+                  <path d="M78 60 L86 140 C87 148, 80 152, 76 145 L70 85 Z" fill="var(--mint)" opacity="0.75" />
                 </svg>
-                <span
+
+                {/* Person height label */}
+                <div
                   style={{
+                    marginTop: 10,
                     fontFamily: 'var(--mono)',
-                    fontSize: '10px',
-                    color: 'var(--fg-dim)',
-                    marginTop: 4,
-                    whiteSpace: 'nowrap',
+                    fontSize: '12px',
+                    fontWeight: 600,
+                    color: 'var(--fg)',
+                    textAlign: 'center',
                   }}
                 >
-                  Pessoa (1,80 m)
-                </span>
+                  {humanHeightCm} cm
+                </div>
               </div>
             )}
           </div>
@@ -1328,29 +1586,39 @@ export const PosterStudioScreen: React.FC<PosterStudioScreenProps> = ({
           <div
             style={{
               position: 'absolute',
-              bottom: 16,
+              bottom: 12,
               display: 'flex',
               gap: 16,
-              padding: '6px 14px',
+              padding: '6px 16px',
               borderRadius: 8,
-              background: 'rgba(20, 26, 28, 0.85)',
+              background: 'rgba(20, 26, 28, 0.88)',
               backdropFilter: 'blur(8px)',
               border: '1px solid var(--line)',
               fontSize: '11.5px',
               fontFamily: 'var(--mono)',
               color: 'var(--fg)',
+              flexWrap: 'wrap',
+              zIndex: 10,
             }}
           >
             <span>
-              Dimensão Real: <strong style={{ color: 'var(--mint)' }}>{finalWidthCm} × {finalHeightCm} cm</strong>
+              Área da arte: <strong style={{ color: 'var(--mint)' }}>{finalWidthCm} × {finalHeightCm} cm</strong>
             </span>
             <span>•</span>
             <span>
-              Folhas: <strong>{totalPages} páginas ({cols}×{rows})</strong>
+              Folhas montadas: <strong>{mountedWidthCm} × {mountedHeightCm} cm</strong>
             </span>
             <span>•</span>
             <span>
-              Papel: <strong>{config.paper}</strong>
+              Folhas: <strong style={{ color: 'var(--mint)' }}>{totalPages} páginas ({cols}×{rows})</strong>
+            </span>
+            <span>•</span>
+            <span>
+              Papel: <strong>{config.paper} {config.orientation}</strong>
+            </span>
+            <span>•</span>
+            <span>
+              Pessoa: <strong>{humanHeightCm} cm</strong>
             </span>
           </div>
         </div>

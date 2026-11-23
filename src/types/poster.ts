@@ -1,6 +1,7 @@
 export type PaperType = 'A4' | 'A3' | 'Letter' | 'Legal' | 'Personalizado';
 export type Orientation = 'Retrato' | 'Paisagem';
 export type PosterMode = 'Por páginas' | 'Por largura';
+export type SheetsAxis = 'Na largura' | 'Na altura';
 export type ColorEffect =
   | 'Original'
   | 'P&B'
@@ -35,6 +36,11 @@ export interface PosterConfig {
   dotColor: string; // hex
   bgColor: string; // hex
   rotateDeg: number; // 0, 90, 180, 270
+
+  // Mission 24: Rasterbator-parity manual sheet count & human scale
+  sheetsAxis: SheetsAxis;
+  sheetsCount: number;
+  humanHeightCm: number;
 }
 
 export interface SheetCell {
@@ -58,8 +64,13 @@ export interface PosterCalculation {
   rows: number;
   totalW: number;
   totalH: number;
+  mountedW: number;
+  mountedH: number;
   pages: number;
   dpi: number;
   lowDpi: boolean;
   humanScaleRatio: number;
+  sheetsAxis: SheetsAxis;
+  sheetsCount: number;
+  humanHeightCm: number;
 }

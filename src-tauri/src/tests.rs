@@ -100,6 +100,7 @@ mod tests {
             rotate_deg: Some(0),
             source_path: img_path.to_str().unwrap().into(),
             target_pdf: pdf_path.to_str().unwrap().into(),
+            ..Default::default()
         };
 
         let spec = PosterEngine::calculate_spec(&options).expect("Falha ao calcular spec");
@@ -161,6 +162,7 @@ mod tests {
             rotate_deg: Some(0),
             source_path: img_path.to_str().unwrap().into(),
             target_pdf: pdf_path.to_str().unwrap().into(),
+            ..Default::default()
         };
 
         let spec = PosterEngine::calculate_spec(&options).expect("Cálculo do spec falhou");
@@ -293,6 +295,7 @@ mod tests {
             rotate_deg: None,
             source_path: webp_path.to_str().unwrap().into(),
             target_pdf: pdf_path.to_str().unwrap().into(),
+            ..Default::default()
         };
 
         let spec =
@@ -350,6 +353,7 @@ mod tests {
             rotate_deg: None,
             source_path: img_path.to_str().unwrap().into(),
             target_pdf: pdf_path.to_str().unwrap().into(),
+            ..Default::default()
         };
 
         // Create an already-cancelled token
@@ -417,6 +421,7 @@ mod tests {
             rotate_deg: None,
             source_path: img_path.to_str().unwrap().into(),
             target_pdf: pdf_path.to_str().unwrap().into(),
+            ..Default::default()
         };
 
         let spec = PosterEngine::calculate_spec(&options).expect("Cálculo do spec");
@@ -507,6 +512,7 @@ mod tests {
             rotate_deg: None,
             source_path: img_path.to_str().unwrap().into(),
             target_pdf: pdf_path.to_str().unwrap().into(),
+            ..Default::default()
         };
 
         let spec = PosterEngine::calculate_spec(&options).expect("Cálculo Paisagem");
@@ -535,6 +541,222 @@ mod tests {
                 .unwrap();
             assert!((w_pt - expected_pw_pt).abs() < 1.0);
             assert!((h_pt - expected_ph_pt).abs() < 1.0);
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_mission_24_rasterbator_sheets_and_human_scale() {
+        let temp_dir =
+            std::env::temp_dir().join(format!("test_mission_24_poster_{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+
+        // 1. Create 3 test images: horizontal (1200x600, AR=2.0), vertical (600x900, AR=0.6667), square (800x800, AR=1.0)
+        let horiz_path = temp_dir.join("horiz_1200x600.png");
+        let vert_path = temp_dir.join("vert_600x900.png");
+        let sq_path = temp_dir.join("sq_800x800.png");
+
+        let img_h = RgbImage::from_fn(1200, 600, |x, y| {
+            Rgb([(x % 256) as u8, (y % 256) as u8, 100])
+        });
+        img_h.save(&horiz_path).unwrap();
+
+        let img_v = RgbImage::from_fn(600, 900, |x, y| {
+            Rgb([(x % 256) as u8, 150, (y % 256) as u8])
+        });
+        img_v.save(&vert_path).unwrap();
+
+        let img_s = RgbImage::from_fn(800, 800, |x, y| {
+            Rgb([200, (x % 256) as u8, (y % 256) as u8])
+        });
+        img_s.save(&sq_path).unwrap();
+
+        // 2. Test "Na largura" with 1, 2, 4, 8 sheets on horizontal, vertical, and square images
+        for sheets_w in [1, 2, 4, 8] {
+            let mut opts = PosterOptions::default();
+            opts.source_path = horiz_path.to_str().unwrap().into();
+            opts.sheets_axis = Some("Na largura".into());
+            opts.sheets_count = Some(sheets_w);
+            opts.margin_mm = 10.0;
+            opts.overlap_mm = 5.0;
+
+            let spec = PosterEngine::calculate_spec(&opts).expect("Spec Na largura horizontal");
+            assert_eq!(
+                spec.cols, sheets_w,
+                "Cols deve corresponder exatamente a sheets_count na largura"
+            );
+            assert!(spec.rows >= 1, "Rows deve ser pelo menos 1");
+            assert_eq!(spec.pages, spec.cols * spec.rows);
+            // Verify aspect ratio preservation
+            let calc_ar = spec.total_w_cm / spec.total_h_cm;
+            assert!(
+                (calc_ar - 2.0).abs() < 0.05,
+                "Proporção da imagem horizontal (2.0) deve ser preservada: foi {}",
+                calc_ar
+            );
+        }
+
+        // 3. Test "Na altura" with 2, 3, 5 sheets on vertical, horizontal, and square images
+        for sheets_h in [2, 3, 5] {
+            let mut opts = PosterOptions::default();
+            opts.source_path = vert_path.to_str().unwrap().into();
+            opts.sheets_axis = Some("Na altura".into());
+            opts.sheets_count = Some(sheets_h);
+            opts.margin_mm = 10.0;
+            opts.overlap_mm = 5.0;
+
+            let spec = PosterEngine::calculate_spec(&opts).expect("Spec Na altura vertical");
+            assert_eq!(
+                spec.rows, sheets_h,
+                "Rows deve corresponder exatamente a sheets_count na altura"
+            );
+            assert!(spec.cols >= 1, "Cols deve ser pelo menos 1");
+            assert_eq!(spec.pages, spec.cols * spec.rows);
+            // Verify aspect ratio preservation: vert is 600/900 = 0.6667
+            let calc_ar = spec.total_w_cm / spec.total_h_cm;
+            assert!(
+                (calc_ar - (600.0 / 900.0)).abs() < 0.05,
+                "Proporção vertical (0.667) deve ser preservada: foi {}",
+                calc_ar
+            );
+        }
+
+        // 4. Test Paper sizes: A4, A3, Personalizado, in Retrato and Paisagem
+        {
+            // A3 in Paisagem
+            let mut opts_a3 = PosterOptions::default();
+            opts_a3.source_path = sq_path.to_str().unwrap().into();
+            opts_a3.paper = "A3".into();
+            opts_a3.orientation = "Paisagem".into();
+            opts_a3.sheets_axis = Some("Na largura".into());
+            opts_a3.sheets_count = Some(3);
+            let spec_a3 = PosterEngine::calculate_spec(&opts_a3).expect("Spec A3 Paisagem");
+            assert_eq!(spec_a3.paper_w_mm, 420.0);
+            assert_eq!(spec_a3.paper_h_mm, 297.0);
+            assert_eq!(spec_a3.cols, 3);
+
+            // Personalizado (e.g. 250 x 250 mm)
+            let mut opts_custom = PosterOptions::default();
+            opts_custom.source_path = sq_path.to_str().unwrap().into();
+            opts_custom.paper = "Personalizado".into();
+            opts_custom.custom_w_mm = Some(250.0);
+            opts_custom.custom_h_mm = Some(250.0);
+            opts_custom.sheets_axis = Some("Na altura".into());
+            opts_custom.sheets_count = Some(4);
+            let spec_custom =
+                PosterEngine::calculate_spec(&opts_custom).expect("Spec Personalizado");
+            assert_eq!(spec_custom.paper_w_mm, 250.0);
+            assert_eq!(spec_custom.paper_h_mm, 250.0);
+            assert_eq!(spec_custom.rows, 4);
+            assert_eq!(spec_custom.cols, 4); // square image with square paper -> 4x4
+        }
+
+        // 5. Test margins and overlap variations (including zero margin & zero overlap)
+        {
+            let mut opts_zero = PosterOptions::default();
+            opts_zero.source_path = sq_path.to_str().unwrap().into();
+            opts_zero.margin_mm = 0.0;
+            opts_zero.overlap_mm = 0.0;
+            opts_zero.sheets_axis = Some("Na largura".into());
+            opts_zero.sheets_count = Some(2);
+            let spec_zero = PosterEngine::calculate_spec(&opts_zero).expect("Spec zero margins");
+            assert_eq!(spec_zero.useful_w_mm, spec_zero.paper_w_mm);
+            assert_eq!(spec_zero.useful_h_mm, spec_zero.paper_h_mm);
+
+            let mut opts_custom_margin = PosterOptions::default();
+            opts_custom_margin.source_path = sq_path.to_str().unwrap().into();
+            opts_custom_margin.margin_mm = 15.0;
+            opts_custom_margin.overlap_mm = 8.0;
+            opts_custom_margin.sheets_axis = Some("Na largura".into());
+            opts_custom_margin.sheets_count = Some(4);
+            let spec_cm =
+                PosterEngine::calculate_spec(&opts_custom_margin).expect("Spec custom margin");
+            assert_eq!(spec_cm.useful_w_mm, 210.0 - 30.0); // 180 mm
+            assert_eq!(spec_cm.useful_h_mm, 297.0 - 30.0); // 267 mm
+        }
+
+        // 6. Test Human heights: 120, 150, 180, 210 cm
+        // Must verify scale ratio and that changing human height does NOT alter poster geometry
+        {
+            let mut opts_human = PosterOptions::default();
+            opts_human.source_path = horiz_path.to_str().unwrap().into();
+            opts_human.sheets_axis = Some("Na largura".into());
+            opts_human.sheets_count = Some(4);
+            opts_human.margin_mm = 10.0;
+            opts_human.overlap_mm = 5.0;
+
+            let base_spec = PosterEngine::calculate_spec(&opts_human).expect("Base spec");
+            for h_cm in [120.0, 150.0, 180.0, 210.0] {
+                opts_human.human_height_cm = Some(h_cm);
+                let spec_h =
+                    PosterEngine::calculate_spec(&opts_human).expect("Spec com altura humana");
+                assert_eq!(
+                    spec_h.cols, base_spec.cols,
+                    "cols deve ser invariante à altura humana"
+                );
+                assert_eq!(
+                    spec_h.rows, base_spec.rows,
+                    "rows deve ser invariante à altura humana"
+                );
+                assert_eq!(
+                    spec_h.total_w_cm, base_spec.total_w_cm,
+                    "total_w_cm invariante"
+                );
+                assert_eq!(
+                    spec_h.total_h_cm, base_spec.total_h_cm,
+                    "total_h_cm invariante"
+                );
+                assert_eq!(spec_h.pages, base_spec.pages, "pages invariante");
+                assert_eq!(spec_h.dpi, base_spec.dpi, "dpi invariante");
+                assert_eq!(spec_h.human_height_cm, Some(h_cm));
+                let expected_ratio = h_cm / base_spec.total_h_cm;
+                assert!((spec_h.human_scale_ratio - expected_ratio).abs() < 1e-4);
+            }
+        }
+
+        // 7. Test PDF Generation and Geometric Consistency with lopdf
+        {
+            let pdf_out = temp_dir.join("test_mission_24_export.pdf");
+            let mut opts_pdf = PosterOptions::default();
+            opts_pdf.source_path = horiz_path.to_str().unwrap().into();
+            opts_pdf.target_pdf = pdf_out.to_str().unwrap().into();
+            opts_pdf.sheets_axis = Some("Na largura".into());
+            opts_pdf.sheets_count = Some(4);
+            opts_pdf.crop_marks = true;
+            opts_pdf.page_numbers = true;
+
+            let spec_pdf = PosterEngine::calculate_spec(&opts_pdf).expect("Spec para PDF");
+            let out_path =
+                PosterEngine::generate_pdf(&opts_pdf, None, |_| {}).expect("Geração real do PDF");
+            assert!(std::path::Path::new(&out_path).exists());
+
+            let doc = Document::load(&out_path).expect("Leitura do PDF via lopdf");
+            let pages = doc.get_pages();
+            assert_eq!(
+                pages.len(),
+                spec_pdf.pages as usize,
+                "Contagem de páginas no PDF deve ser idêntica a spec.pages"
+            );
+
+            let expected_pw_pt = 210.0 * 72.0 / 25.4;
+            let expected_ph_pt = 297.0 * 72.0 / 25.4;
+            for (_num, page_id) in pages {
+                let p_dict = doc.get_dictionary(page_id).unwrap();
+                let mbox = p_dict.get(b"MediaBox").unwrap().as_array().unwrap();
+                let w_pt = mbox[2]
+                    .as_float()
+                    .map(|v| v as f64)
+                    .or_else(|_| mbox[2].as_i64().map(|v| v as f64))
+                    .unwrap();
+                let h_pt = mbox[3]
+                    .as_float()
+                    .map(|v| v as f64)
+                    .or_else(|_| mbox[3].as_i64().map(|v| v as f64))
+                    .unwrap();
+                assert!((w_pt - expected_pw_pt).abs() < 1.0);
+                assert!((h_pt - expected_ph_pt).abs() < 1.0);
+            }
         }
 
         let _ = std::fs::remove_dir_all(&temp_dir);

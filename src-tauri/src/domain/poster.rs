@@ -28,6 +28,50 @@ pub struct PosterOptions {
     pub rotate_deg: Option<u32>,   // 0, 90, 180, 270
     pub source_path: String,
     pub target_pdf: String,
+    #[serde(default)]
+    pub sheets_axis: Option<String>, // "Na largura" | "Na altura" | "width" | "height"
+    #[serde(default)]
+    pub sheets_count: Option<u32>,
+    #[serde(default)]
+    pub rows: Option<u32>,
+    #[serde(default)]
+    pub human_height_cm: Option<f64>,
+}
+
+impl Default for PosterOptions {
+    fn default() -> Self {
+        Self {
+            paper: "A4".into(),
+            custom_w_mm: None,
+            custom_h_mm: None,
+            orientation: "Retrato".into(),
+            mode: "Por páginas".into(),
+            cols: 4,
+            width_cm: 60.0,
+            margin_mm: 10.0,
+            overlap_mm: 5.0,
+            crop_marks: true,
+            page_numbers: true,
+            effect: "Original".into(),
+            dot_shape: None,
+            dot_pitch_mm: None,
+            min_dot_size: None,
+            max_dot_size: None,
+            brightness: None,
+            contrast: None,
+            invert: None,
+            intensity: None,
+            dot_color: None,
+            bg_color: None,
+            rotate_deg: None,
+            source_path: String::new(),
+            target_pdf: String::new(),
+            sheets_axis: None,
+            sheets_count: None,
+            rows: None,
+            human_height_cm: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,5 +90,11 @@ pub struct PosterSpec {
     pub low_dpi: bool,
     pub img_w: u32,
     pub img_h: u32,
-    pub human_scale_ratio: f64, // 180.0 / total_h_cm
+    pub human_scale_ratio: f64, // (human_height_cm * 10) / (total_h_cm * 10)
+    #[serde(default)]
+    pub mounted_w_cm: Option<f64>,
+    #[serde(default)]
+    pub mounted_h_cm: Option<f64>,
+    #[serde(default)]
+    pub human_height_cm: Option<f64>,
 }

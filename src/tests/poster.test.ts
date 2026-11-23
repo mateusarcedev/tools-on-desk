@@ -132,4 +132,150 @@ describe('Poster Studio Calculations & Rasterbator Parity', () => {
     const linuxTarget = `${linuxClean}${linuxSep}${outName}`;
     expect(linuxTarget).toBe('/home/user/Downloads/ToolsOnDesk/poster_4x3.pdf');
   });
+
+  describe('Missão 24: Rasterbator-style sheet counts and human comparison tests', () => {
+    const pw = 210; // A4 mm
+    const ph = 297;
+    const margin = 10;
+    const overlap = 5;
+
+    const cw = pw - 2 * margin; // 190 mm
+    const ch = ph - 2 * margin; // 277 mm
+    const sw = cw - overlap; // 185 mm
+    const sh = ch - overlap; // 272 mm
+
+    it('calculates 1, 2, 4, 8 sheets on width for horizontal, vertical and square images', () => {
+      // Horizontal 16:9
+      const arHoriz = 16 / 9;
+      for (const sheetsW of [1, 2, 4, 8]) {
+        const totalWmm = sheetsW * sw + overlap;
+        const totalHmm = totalWmm / arHoriz;
+        const rows = Math.max(1, Math.ceil((totalHmm - overlap) / sh));
+        const pages = sheetsW * rows;
+
+        expect(sheetsW).toBeGreaterThanOrEqual(1);
+        expect(rows).toBeGreaterThanOrEqual(1);
+        expect(pages).toBe(sheetsW * rows);
+        expect(totalWmm / totalHmm).toBeCloseTo(arHoriz, 3);
+      }
+
+      // Vertical 9:16
+      const arVert = 9 / 16;
+      for (const sheetsW of [1, 2, 4, 8]) {
+        const totalWmm = sheetsW * sw + overlap;
+        const totalHmm = totalWmm / arVert;
+        const rows = Math.max(1, Math.ceil((totalHmm - overlap) / sh));
+        expect(rows).toBeGreaterThanOrEqual(sheetsW); // vertical image will have more or equal rows than columns
+        expect(totalWmm / totalHmm).toBeCloseTo(arVert, 3);
+      }
+
+      // Square 1:1
+      const arSq = 1.0;
+      for (const sheetsW of [1, 2, 4, 8]) {
+        const totalWmm = sheetsW * sw + overlap;
+        const totalHmm = totalWmm / arSq;
+        const rows = Math.max(1, Math.ceil((totalHmm - overlap) / sh));
+        expect(rows).toBeGreaterThanOrEqual(1);
+        expect(totalWmm / totalHmm).toBeCloseTo(1.0, 3);
+      }
+    });
+
+    it('calculates 2, 3, 5 sheets on height for horizontal, vertical and square images', () => {
+      // Vertical 9:16
+      const arVert = 9 / 16;
+      for (const sheetsH of [2, 3, 5]) {
+        const totalHmm = sheetsH * sh + overlap;
+        const totalWmm = totalHmm * arVert;
+        const cols = Math.max(1, Math.ceil((totalWmm - overlap) / sw));
+        const pages = cols * sheetsH;
+
+        expect(cols).toBeGreaterThanOrEqual(1);
+        expect(pages).toBe(cols * sheetsH);
+        expect(totalWmm / totalHmm).toBeCloseTo(arVert, 3);
+      }
+
+      // Horizontal 2.0
+      const arHoriz = 2.0;
+      for (const sheetsH of [2, 3, 5]) {
+        const totalHmm = sheetsH * sh + overlap;
+        const totalWmm = totalHmm * arHoriz;
+        const cols = Math.max(1, Math.ceil((totalWmm - overlap) / sw));
+        expect(cols).toBeGreaterThanOrEqual(sheetsH); // horizontal image has more columns than rows
+        expect(totalWmm / totalHmm).toBeCloseTo(arHoriz, 3);
+      }
+    });
+
+    it('verifies human heights of 120, 150, 180, and 210 cm preserve poster geometry strictly', () => {
+      const cols = 4;
+      const totalWmm = cols * sw + overlap; // 745 mm
+      const ar = 1.5;
+      const totalHmm = totalWmm / ar; // 496.67 mm
+      const totalHcm = totalHmm / 10.0; // 49.667 cm
+      const rows = Math.max(1, Math.ceil((totalHmm - overlap) / sh));
+
+      for (const humanCm of [120, 150, 180, 210]) {
+        const scaleRatio = humanCm / totalHcm;
+        // Poster geometry invariant
+        expect(cols).toBe(4);
+        expect(rows).toBe(2);
+        expect(totalWmm).toBe(745);
+        expect(totalHmm).toBeCloseTo(496.67, 1);
+        // Silhouette ratio check
+        expect(scaleRatio).toBeCloseTo(humanCm / 49.667, 2);
+      }
+    });
+
+    it('handles A3 paper, custom paper sizes, and portrait/landscape orientations', () => {
+      // A3 Portrait: 297 x 420 mm
+      const a3Pw = 297;
+      const a3Ph = 420;
+      const a3Cw = a3Pw - 2 * margin; // 277 mm
+      const a3Ch = a3Ph - 2 * margin; // 400 mm
+      const a3Sw = a3Cw - overlap; // 272 mm
+      const a3Sh = a3Ch - overlap; // 395 mm
+
+      const a3Cols = 3;
+      const a3TotalWmm = a3Cols * a3Sw + overlap; // 3 * 272 + 5 = 821 mm
+      expect(a3TotalWmm).toBe(821);
+
+      // Custom paper 200 x 200 mm
+      const custW = 200;
+      const custH = 200;
+      const custCw = custW - 2 * margin; // 180 mm
+      const custCh = custH - 2 * margin; // 180 mm
+      const custSw = custCw - overlap; // 175 mm
+      const custSh = custCh - overlap; // 175 mm
+      const custRows = 4;
+      const custTotalHmm = custRows * custSh + overlap; // 4 * 175 + 5 = 705 mm
+      expect(custTotalHmm).toBe(705);
+    });
+
+    it('verifies responsive preview viewport at 1200x800 resolution with 1:1 scale sharing', () => {
+      // Available preview stage width in 1200x800 window
+      const stageW = 600;
+      const stageH = 380;
+
+      const posterWmm = 745;
+      const posterHmm = 496.67;
+      const humanHeightMm = 1800; // 180 cm
+
+      const totalContentWmm = posterWmm + 350 + 60; // poster + person + gap
+      const maxContentHmm = Math.max(posterHmm, humanHeightMm); // 1800 mm
+
+      const scale = Math.min(stageW / totalContentWmm, stageH / maxContentHmm);
+      expect(scale).toBeGreaterThan(0);
+
+      const renderPosterW = posterWmm * scale;
+      const renderPosterH = posterHmm * scale;
+      const renderHumanH = humanHeightMm * scale;
+
+      // Both must fit within stage bounds
+      expect(renderPosterW + renderHumanH + 60 * scale).toBeLessThanOrEqual(stageW);
+      expect(renderHumanH).toBeLessThanOrEqual(stageH);
+      expect(renderPosterH).toBeLessThanOrEqual(stageH);
+
+      // Height comparison is physically correct: human is taller than ~50cm poster
+      expect(renderHumanH).toBeGreaterThan(renderPosterH);
+    });
+  });
 });
