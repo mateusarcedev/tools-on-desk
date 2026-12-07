@@ -10,6 +10,7 @@ import {
   VideoConvertOptions,
   VideoExtractAudioOptions,
   VideoExtractFrameOptions,
+  VideoThumbnail,
   VideoTrimOptions,
 } from '../types/video';
 import { DownloadOptions, MediaDownloadInfo, YtDlpStatus } from '../types/download';
@@ -186,6 +187,13 @@ export const TauriService = {
   async startVideoExtractFrame(options: VideoExtractFrameOptions): Promise<string> {
     if (!isTauri()) { mockGuard('startVideoExtractFrame'); return 'mock-video-extract-frame-id'; }
     return await invoke<string>('start_video_extract_frame', { options });
+  },
+
+  async generateVideoThumbnails(inputPath: string, count?: number): Promise<VideoThumbnail[]> {
+    if (!isTauri()) {
+      return [];
+    }
+    return await invoke<VideoThumbnail[]>('generate_video_thumbnails', { inputPath, count });
   },
 
   // --- DOWNLOAD COMMANDS ---

@@ -80,6 +80,7 @@ pub fn run() {
             commands::start_video_trim,
             commands::start_video_extract_audio,
             commands::start_video_extract_frame,
+            commands::generate_video_thumbnails,
             commands::get_ytdlp_status,
             commands::fetch_download_info,
             commands::start_download,

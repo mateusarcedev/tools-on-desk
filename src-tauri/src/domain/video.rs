@@ -50,3 +50,10 @@ pub struct VideoExtractFrameOptions {
     pub timestamp_seconds: f64,
     pub format: String,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoThumbnail {
+    pub timestamp: f64,
+    pub data_url: String,
+}

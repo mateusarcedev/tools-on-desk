@@ -1,0 +1,17 @@
+{
+  "name": "toolsondesk-desktop-e2e",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Desktop E2E (WebdriverIO + tauri-driver) for the real ToolsOnDesk Tauri window. Dev/test only.",
+  "type": "module",
+  "scripts": {
+    "test": "wdio run ./wdio.conf.mjs"
+  },
+  "devDependencies": {
+    "@wdio/cli": "^9",
+    "@wdio/local-runner": "^9",
+    "@wdio/mocha-framework": "^9",
+    "@wdio/spec-reporter": "^9",
+    "webdriverio": "^9"
+  }
+}

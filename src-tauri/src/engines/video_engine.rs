@@ -1,11 +1,12 @@
 use crate::domain::{
-    VideoCompressOptions, VideoConvertOptions, VideoExtractFrameOptions, VideoTrimOptions,
+    VideoCompressOptions, VideoConvertOptions, VideoExtractFrameOptions, VideoThumbnail,
+    VideoTrimOptions,
 };
 use crate::engines::{ExternalToolManager, MediaEngine};
 use crate::error::{AppError, AppResult};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub struct VideoEngine;
 
@@ -241,20 +242,32 @@ impl VideoEngine {
             "-y".to_string(),
             "-ss".to_string(),
             format!("{:.3}", options.start_seconds),
-            "-to".to_string(),
-            format!("{:.3}", options.end_seconds),
             "-i".to_string(),
             options.input_path.clone(),
+            "-t".to_string(),
+            format!("{:.3}", total_duration),
+            "-map".to_string(),
+            "0:v:0".to_string(),
+            "-map".to_string(),
+            "0:a?".to_string(),
         ];
 
         if options.fast_copy {
             args.push("-c".to_string());
             args.push("copy".to_string());
+            args.push("-avoid_negative_ts".to_string());
+            args.push("make_zero".to_string());
         } else {
             args.push("-c:v".to_string());
             args.push("libx264".to_string());
+            args.push("-preset".to_string());
+            args.push("fast".to_string());
+            args.push("-crf".to_string());
+            args.push("20".to_string());
             args.push("-c:a".to_string());
             args.push("aac".to_string());
+            args.push("-b:a".to_string());
+            args.push("192k".to_string());
         }
 
         args.push("-progress".to_string());
@@ -344,6 +357,82 @@ impl VideoEngine {
             .await?;
 
         Ok(target_path.to_string_lossy().to_string())
+    }
+
+    pub async fn generate_thumbnails(
+        input_path: &str,
+        count: usize,
+        cancel_token: Arc<AtomicBool>,
+    ) -> AppResult<Vec<VideoThumbnail>> {
+        let path = Path::new(input_path);
+        if !path.is_file() {
+            return Err(AppError::InvalidInput(format!(
+                "Arquivo de vídeo não encontrado: {}",
+                input_path
+            )));
+        }
+
+        let media_info = MediaEngine::probe(input_path).await.ok();
+        let duration = media_info
+            .as_ref()
+            .map(|m| m.duration_seconds)
+            .unwrap_or(0.0);
+
+        if duration <= 0.0 {
+            return Ok(Vec::new());
+        }
+
+        let thumb_count = count.clamp(1, 24);
+        let step = duration / (thumb_count as f64);
+        let ffmpeg_path = ExternalToolManager::get_ffmpeg()?;
+
+        let mut thumbnails = Vec::new();
+
+        for i in 0..thumb_count {
+            if cancel_token.load(Ordering::Relaxed) {
+                break;
+            }
+
+            let t = ((i as f64 + 0.5) * step).min(duration.max(0.1));
+            let t_str = format!("{:.3}", t);
+            let args = [
+                "-y",
+                "-ss",
+                &t_str,
+                "-i",
+                input_path,
+                "-frames:v",
+                "1",
+                "-vf",
+                "scale=160:-2",
+                "-q:v",
+                "4",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "mjpeg",
+                "pipe:1",
+            ];
+
+            let mut cmd = tokio::process::Command::new(&ffmpeg_path);
+            cmd.args(&args);
+            crate::platform::ProcessManager::configure_command(&mut cmd);
+            cmd.stdout(std::process::Stdio::piped());
+            cmd.stderr(std::process::Stdio::null());
+
+            if let Ok(output) = cmd.output().await {
+                if output.status.success() && !output.stdout.is_empty() {
+                    use base64::Engine;
+                    let b64 = base64::engine::general_purpose::STANDARD.encode(&output.stdout);
+                    thumbnails.push(VideoThumbnail {
+                        timestamp: t,
+                        data_url: format!("data:image/jpeg;base64,{}", b64),
+                    });
+                }
+            }
+        }
+
+        Ok(thumbnails)
     }
 
     fn resolve_unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {

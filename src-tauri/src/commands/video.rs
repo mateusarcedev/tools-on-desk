@@ -233,3 +233,15 @@ pub async fn start_video_extract_frame(
 
     Ok(task_id)
 }
+
+#[tauri::command]
+pub async fn generate_video_thumbnails(
+    input_path: String,
+    count: Option<usize>,
+) -> Result<Vec<crate::domain::VideoThumbnail>, String> {
+    let count = count.unwrap_or(12);
+    let cancel_token = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    crate::engines::VideoEngine::generate_thumbnails(&input_path, count, cancel_token)
+        .await
+        .map_err(|e| e.to_string())
+}

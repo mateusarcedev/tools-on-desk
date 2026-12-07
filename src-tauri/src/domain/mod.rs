@@ -35,5 +35,5 @@ pub use poster::{PosterOptions, PosterSpec};
 pub use task::{Task, TaskStatus};
 pub use video::{
     VideoCompressOptions, VideoConvertOptions, VideoExtractAudioOptions, VideoExtractFrameOptions,
-    VideoTrimOptions,
+    VideoThumbnail, VideoTrimOptions,
 };

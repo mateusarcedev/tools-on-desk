@@ -38,3 +38,8 @@ export interface VideoExtractFrameOptions {
   timestampSeconds: number;
   format: string;
 }
+
+export interface VideoThumbnail {
+  timestamp: number;
+  dataUrl: string;
+}
